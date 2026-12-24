@@ -77,7 +77,7 @@ class AnnotationOverlay : public QWidget {
     void setPage(int page);
 
     // Mapping between document-native coordinates and overlay (view) pixels.
-    // The page parameter lets multi-page viewers (e.g. QPdfView in
+    // The page parameter lets multi-page viewers (e.g. PageView in
     // Continuous mode) resolve per-page offsets. Callers must keep the
     // callbacks in sync with the underlying view when the zoom changes.
     using DocToView = std::function<QPointF(QPointF docPt, int page)>;
@@ -159,8 +159,8 @@ class AnnotationOverlay : public QWidget {
     // paints siblings in low-opacity yellow and the current match in
     // high-opacity yellow with a thin outline — the "highlighter
     // marker" look. Driven by the document adapter (PdfDocument
-    // queries QPdfSearchModel and pushes the list here on every
-    // model/index change).
+    // pushes its matches here whenever they stream in or the current
+    // match changes).
     struct SearchHighlight {
         int page;
         QRectF rect;
@@ -171,6 +171,13 @@ class AnnotationOverlay : public QWidget {
     // currently holding.
     int searchHighlightCountForTest() const {
         return static_cast<int>(m_searchHighlights.size());
+    }
+    // Page of the match painted as current, or -1.
+    int currentSearchHighlightPageForTest() const {
+        for (const SearchHighlight &h : m_searchHighlights)
+            if (h.isCurrent)
+                return h.page;
+        return -1;
     }
 
     // Convenience for tests: how many text-selection quads the Select

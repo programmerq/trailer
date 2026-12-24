@@ -8,7 +8,7 @@
 //
 // Both now react to PdfDocument's PageChangeNotifier::currentPageChanged. These
 // tests drive a real page change (doc->goToPage(), which routes through the same
-// QPdfView navigator jump the keyboard / thumbnail-click paths use) and assert
+// PageView navigator jump the keyboard / thumbnail-click paths use) and assert
 // each consumer updates *synchronously* — within a single processEvents(), with
 // NO QTest::qWait(). A surviving 120/150 ms poll could not have fired in zero
 // wall-clock time, so a synchronous update is the behavioral proof the timers
@@ -32,7 +32,7 @@
 #include <QListView>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfView>
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QSignalSpy>
 #include <QSettings>

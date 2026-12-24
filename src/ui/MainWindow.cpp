@@ -552,7 +552,7 @@ MainWindow::MainWindow(Application *app, QWidget *parent) : QMainWindow(parent),
     });
     // When the toolbar is hidden, reset the active tool to Select so the
     // annotation overlay stops capturing click-drags to draw shapes.
-    // Select routes drag events to QPdfDocument::getSelection (text
+    // Select routes drag events to PdfiumDocument::selection (text
     // selection); any other tool would consume the drag and paint a
     // rectangle in the last-used stroke colour, which is what a user
     // with a hidden toolbar would experience as "I can't select text
@@ -1717,8 +1717,7 @@ void MainWindow::buildViewMenu(QMenu *viewMenu) {
         }
     });
 
-    // Two Pages (Cmd-3) drives the custom TwoPageView; QPdfView keeps Single
-    // and Continuous. makeDisabledAction starts it disabled with an
+    // Two Pages (Cmd-3) is a PageView mode, like Single and Continuous. makeDisabledAction starts it disabled with an
     // explanatory tooltip and enables tooltips on the View menu; the
     // per-document enable/tooltip is (re)computed in onCurrentDocumentChanged
     // (enabled only for multi-page PDFs, disabled with a why otherwise).
@@ -2236,7 +2235,7 @@ void MainWindow::onCropRectCommitted(const QRectF &docRect, int page) {
     // negative (rect drawn slightly outside the page) to zero.
     //
     // Assumption: the overlay's doc coordinates are relative to the
-    // page's current /CropBox (what QPdfView displays), while cropPage
+    // page's current /CropBox (what PageView displays), while cropPage
     // trims relative to the /MediaBox. These coincide on an un-cropped
     // page, so the first drag-crop is exact.
     // todo/2026-10-15-second-crop-offset: re-cropping an ALREADY-cropped page via drag is offset by the
@@ -4615,7 +4614,7 @@ void MainWindow::onCurrentDocumentChanged(IDocument *doc) {
             m_markupHiddenForTwoPage = true;
             m_markupToolbar->hide();
         }
-        // Form filling also drives overlays on the hidden QPdfView, so its
+        // Form filling also drives overlays on the hidden PageView, so its
         // toggle would be inert in two-up — degrade it the same honest way.
         if (m_formToolbarAction) {
             m_formToolbarAction->setEnabled(false);
@@ -5230,7 +5229,7 @@ QSize MainWindow::currentDocumentViewportSize() const {
     QWidget *w = m_documentView ? m_documentView->currentWidget() : nullptr;
     if (!w)
         return {};
-    // Both current view widgets (QScrollArea for images, QPdfView for PDFs)
+    // Both current view widgets (QScrollArea for images, PageView for PDFs)
     // are QAbstractScrollArea subclasses; their viewport() is the area
     // fit-to-window math sizes against (see installResizeWatcher's comment
     // in ImageAdapter.cpp and applyInitialFitZoom's viewport() read in
@@ -5271,7 +5270,7 @@ void MainWindow::refreshThemedIcons() {
     // re-run it for the current document so the badge, if showing, re-tints.
     updateRemoveBackgroundBadge(m_documentView ? m_documentView->currentDocument() : nullptr);
     // Re-derive any theme-locked palette role a document's view pinned at
-    // construction (e.g. PdfDocument's QPdfView canvas-surround colour, see
+    // construction (e.g. PdfDocument's PageView canvas-surround colour, see
     // documentSurroundColor()) — Qt's palette-change cascade skips a role a
     // widget explicitly set via setPalette(), so it would otherwise go stale
     // on a live theme flip. Every open tab in this window, not just the

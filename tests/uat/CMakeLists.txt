@@ -73,12 +73,8 @@ endfunction()
 
 trailer_add_uat_test(test_uat_foundations test_uat_foundations.cpp)
 trailer_add_uat_test(test_uat_search_and_markup test_uat_search_and_markup.cpp)
-# test_uat_search_and_markup links to Qt PDF for the search model and
-# the Annotation overlay needs Widgets (pulled in transitively via
-# trailer_core, but spell it out for the search-model header).
-target_link_libraries(test_uat_search_and_markup PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 # Outline UAT (uat_toc_*) hand-builds a PDF with an /Outlines tree via
-# qpdf so QPdfBookmarkModel has something to parse.
+# qpdf so the outline has something to read.
 if(TARGET qpdf::libqpdf)
     target_link_libraries(test_uat_search_and_markup PRIVATE qpdf::libqpdf)
 elseif(TARGET PkgConfig::QPDF)
@@ -86,17 +82,13 @@ elseif(TARGET PkgConfig::QPDF)
 endif()
 
 trailer_add_uat_test(test_uat_password test_uat_password.cpp)
-target_link_libraries(test_uat_password PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 
 trailer_add_uat_test(test_uat_forms test_uat_forms.cpp)
-target_link_libraries(test_uat_forms PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 
 
 trailer_add_uat_test(test_uat_signature test_uat_signature.cpp)
-target_link_libraries(test_uat_signature PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 
 trailer_add_uat_test(test_uat_redaction test_uat_redaction.cpp)
-target_link_libraries(test_uat_redaction PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 
 trailer_add_uat_test(test_uat_background_removal test_uat_background_removal.cpp)
 
@@ -128,60 +120,52 @@ trailer_add_uat_test(test_uat_capture_permission_evidence
 # ML status-bar affordances: progress widget, scoped cancel,
 # missing-model in-context hint. Builds a multi-page PDF via QPdfWriter
 # (QtGui) for the OCR batch gates; the OCR itself runs through a test
-# recogniser seam, so no Qt6::Pdf link nor real models are needed.
+# recogniser seam, so no real models are needed.
 trailer_add_uat_test(test_uat_ml_affordances test_uat_ml_affordances.cpp)
 
 trailer_add_uat_test(test_uat_pdf_pages test_uat_pdf_pages.cpp)
-target_link_libraries(test_uat_pdf_pages PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 
 # Page-changed signal replaces the former sidebar and OCR-hint page polls.
-# Drives the QPdfView navigator via doc->goToPage() and reads back the Sidebar
-# selection + large-doc OCR hint, so it links Qt PDF.
+# Drives the PageView via doc->goToPage() and reads back the Sidebar
+# selection + large-doc OCR hint.
 trailer_add_uat_test(test_uat_page_change_signal test_uat_page_change_signal.cpp)
-target_link_libraries(test_uat_page_change_signal PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 
 # Sidebar thumbnail sizing (scale-to-width + aspect-fit rows).
 # Builds a mixed portrait/landscape deck via QPdfWriter and reads back
-# per-page point sizes through QPdfDocument, so it links Qt PDF.
+# per-page point sizes through the PDFium document.
 #
 # Runs across the HiDPI dpr matrix {1, 1.5, 2}: the scale-to-width paint
 # oracle (painted logical width == column width) is exactly the #55 Retina
 # bug this guards, and is invisible at dpr = 1 only.
 trailer_build_uat_exe(test_uat_thumbnail_sidebar test_uat_thumbnail_sidebar.cpp)
-target_link_libraries(test_uat_thumbnail_sidebar PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 trailer_register_uat_dpr_matrix(test_uat_thumbnail_sidebar)
 
 # Unified undo log past the annotation history cap (UAT-UND-150) —
 # the cap is shrunk to 5 via the store's test seam so the 70 edits
-# genuinely cross it and eviction fires. Needs Qt PDF for the
-# page-rotation observable (pagePointSize).
+# genuinely cross it and eviction fires.
 trailer_add_uat_test(test_uat_undo_interleaved_cap test_uat_undo_interleaved_cap.cpp)
-target_link_libraries(test_uat_undo_interleaved_cap PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 
 # Viewer navigation (continuous-mode keyboard scroll, future nav pins).
-# Drives the QPdfView in MainWindow, so it links Qt PDF directly.
+# Drives the PageView in MainWindow.
 trailer_add_uat_test(test_uat_viewer test_uat_viewer.cpp)
-target_link_libraries(test_uat_viewer PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 
 # Two-page (facing) continuous-spread view (UAT-VWR-070..073). Drives the
-# custom TwoPageView + View-menu toggle in MainWindow, so it links Qt PDF for
-# the QPdfDocument / QPdfView surfaces. Runs across the HiDPI dpr matrix
+# PageView's Two Pages mode through the View-menu toggle in MainWindow. Runs
+# across the HiDPI dpr matrix
 # {1, 1.5, 2}: the per-page Actual-Size render path is pts x zoom x dpr device
 # pixels, so fractional and 2x scaling are exactly the geometry this guards.
 trailer_build_uat_exe(test_uat_two_page test_uat_two_page.cpp)
-target_link_libraries(test_uat_two_page PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 trailer_register_uat_dpr_matrix(test_uat_two_page)
 
 # Layer-1 config-matrix robustness sweep (font-scale x RTL). Drives the
-# MainWindow shell (incl. the markup toolbar and side docks), so it needs
-# Qt PDF for the document view. Hard oracle + fast, so it carries the plain
+# MainWindow shell (incl. the markup toolbar and side docks). Hard oracle +
+# fast, so it carries the plain
 # `uat` label like the rest.
 #
 # Also runs across the HiDPI dpr matrix {1, 1.5, 2}: toolbar/shell geometry
 # is where dpr bugs show up, and fractional scaling (1.5) is where a
 # control's minimumSizeHint can outrun its allotted box.
 trailer_build_uat_exe(test_uat_sweep test_uat_sweep.cpp)
-target_link_libraries(test_uat_sweep PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 trailer_register_uat_dpr_matrix(test_uat_sweep)
 
 # Staged (async) image open UAT + optional before/after PNGs: the honest
@@ -192,49 +176,45 @@ trailer_build_uat_exe(test_uat_staged_image_open test_uat_staged_image_open.cpp)
 trailer_register_uat_dpr_matrix(test_uat_staged_image_open)
 
 # Empty-state window model UAT. Drives Application + MainWindow; PDF
-# fixtures use QPdfWriter (QtGui), so no Qt6::Pdf link is needed.
+# fixtures use QPdfWriter (QtGui).
 trailer_add_uat_test(test_uat_empty_state test_uat_empty_state.cpp)
 
 # File-menu IA redesign UAT: ⌘N = New from Clipboard, Screenshot submenu +
 # Scanner/Camera placeholders (todo/2026-10-15-disabled-placeholders), acquire group stays present with a
 # document window open, non-image clipboard disables + no-ops New from
 # Clipboard, dead ⌘⇧3 removed.
-# Drives Application + MainWindow; PDF fixture uses QPdfWriter (QtGui),
-# so no Qt6::Pdf link is needed.
+# Drives Application + MainWindow; PDF fixture uses QPdfWriter (QtGui).
 trailer_add_uat_test(test_uat_file_menu_ia test_uat_file_menu_ia.cpp)
 
 # UX recorder UI evidence. Recorder-only: the "● REC" chip and
 # "◉ Recording" menu exist solely in TRAILER_ENABLE_UX_RECORDER builds.
 # Set $TRAILER_UX_EVIDENCE_DIR to also get offscreen grab() PNGs of them.
-# Drives Application + MainWindow; no Qt PDF.
 if(TRAILER_ENABLE_UX_RECORDER)
     trailer_add_uat_test(test_uat_ux_recorder_evidence
         test_uat_ux_recorder_evidence.cpp)
 endif()
 
 # Zoom-% status indicator UAT. Drives Application + MainWindow with an
-# image document (fixture is a PNG via QImage), so no Qt6::Pdf link is
-# needed.
+# image document (fixture is a PNG via QImage).
 trailer_add_uat_test(test_uat_zoom_indicator test_uat_zoom_indicator.cpp)
 
 # Off-GUI-thread document open (UAT-VWR-100). Captures the "Loading…"
 # placeholder → real page as an uncommitted before/after PNG pair. Builds a PDF
-# via QPdfWriter and drives PdfDocument + QPdfView directly, so it links Qt PDF.
+# via QPdfWriter and drives PdfDocument + PageView directly.
 #
 # Runs across the HiDPI dpr matrix {1, 1.5, 2}: open-at-logical-size is
 # dpr-sensitive, so the placeholder/page visuals must hold at each dpr.
 trailer_build_uat_exe(test_uat_offthread_open test_uat_offthread_open.cpp)
-target_link_libraries(test_uat_offthread_open PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 trailer_register_uat_dpr_matrix(test_uat_offthread_open)
 
 # Inline Open Recent list in the empty state. Drives Application +
-# MainWindow; PDF fixtures use QPdfWriter (QtGui), so no Qt6::Pdf link is
-# needed. Writes uncommitted before/after grab() PNGs to
+# MainWindow; PDF fixtures use QPdfWriter (QtGui). Writes uncommitted
+# before/after grab() PNGs to
 # $TRAILER_WELCOME_EVIDENCE_DIR when set.
 trailer_add_uat_test(test_uat_empty_state_recent test_uat_empty_state_recent.cpp)
 
 # Window-menu Maximize/Restore dynamic label. Drives Application +
-# MainWindow; no document fixture, so no Qt6::Pdf link is needed. Writes a
+# MainWindow; no document fixture. Writes a
 # grab() of the open Window menu to $TRAILER_WINDOWMENU_EVIDENCE_DIR when
 # set.
 trailer_add_uat_test(test_uat_window_menu_maximize test_uat_window_menu_maximize.cpp)
@@ -248,7 +228,7 @@ trailer_add_uat_test(test_uat_window_menu_maximize test_uat_window_menu_maximize
 # whether macOS actually attaches/renders this menu on a real Dock icon, or
 # the separate NSDocumentController "not running" path — see the file header
 # and the PR's owner verification checklist. PDF fixtures use QPdfWriter
-# (QtGui), so no Qt6::Pdf link is needed.
+# (QtGui).
 trailer_add_uat_test(test_uat_dock_recents test_uat_dock_recents.cpp)
 
 # Preferences pane UAT (theme live-wire + tabs-grow-with-settings). Guards
@@ -257,10 +237,8 @@ trailer_add_uat_test(test_uat_dock_recents test_uat_dock_recents.cpp)
 # Theme combo + app in light/dark) to $TRAILER_PREF_EVIDENCE_DIR when set.
 # Drives PreferencesDialog + Application + MainWindow with an image document
 # (PNG via QImage) AND, for UAT-XCT-005 (document-surround colour tracks a
-# live theme change), a PDF document too — hence the Qt6::Pdf/PdfWidgets
-# link below.
+# live theme change), a PDF document too.
 trailer_add_uat_test(test_uat_preferences test_uat_preferences.cpp)
-target_link_libraries(test_uat_preferences PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 
 # Before/after screenshot generator for three chrome fixes: PDF surround
 # colour, the silenced recovery-snapshot toast, and the textless
@@ -270,7 +248,6 @@ target_link_libraries(test_uat_preferences PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 # (QSKIP, no assertions) unless $TRAILER_DEFERENCE_EVIDENCE_DIR is set; the
 # PNGs are not committed.
 trailer_add_uat_test(test_uat_deference_evidence test_uat_deference_evidence.cpp)
-target_link_libraries(test_uat_deference_evidence PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 
 # Feedback / Diagnostic Report (Help menu). Guards the menu item is always
 # enabled (there is no "unavailable" state; the report degrades instead),
@@ -284,7 +261,7 @@ trailer_add_uat_test(test_uat_feedback test_uat_feedback.cpp)
 # Already-open dedup (UAT-FND-053..058): asking to open a file that is
 # already open surfaces the window that holds it instead of opening a
 # second copy over the same bytes. Drives Application + MainWindow; PDF
-# fixtures use QPdfWriter (QtGui), so no Qt6::Pdf link is needed.
+# fixtures use QPdfWriter (QtGui).
 #
 # Deliberately calls only pre-existing public API so the SAME file builds
 # against the tree before and after the fix — that is what makes its
@@ -306,12 +283,11 @@ trailer_add_uat_test(test_uat_update_key_evidence test_uat_update_key_evidence.c
 # label containing "uat" (ctest -L/-LE match labels as regexes), with the
 # same offscreen environment as the UAT tests. Run it with
 # `ctest -L advisory`. Links qpdf for the AcroForm fixture (the form-PDF
-# state) and Qt PDF for the document view it drives.
+# state).
 #
 # Both censuses bake the golden's source-tree path in at configure time,
 # so a TRAILER_CENSUS_WRITE=1 run rewrites the committed file in place.
 trailer_build_uat_exe(test_uat_chrome_census test_uat_chrome_census.cpp)
-target_link_libraries(test_uat_chrome_census PRIVATE Qt6::Pdf Qt6::PdfWidgets)
 if(TARGET qpdf::libqpdf)
     target_link_libraries(test_uat_chrome_census PRIVATE qpdf::libqpdf)
 elseif(TARGET PkgConfig::QPDF)
@@ -342,4 +318,3 @@ target_compile_definitions(test_uat_modal_census PRIVATE
 # it is reverted. uat_zoom_ind_070's geometry oracle generalized; shares
 # the census's tree walk (uat_chrome_walk.h).
 trailer_add_uat_test(test_uat_constancy_sweep test_uat_constancy_sweep.cpp)
-target_link_libraries(test_uat_constancy_sweep PRIVATE Qt6::Pdf Qt6::PdfWidgets)

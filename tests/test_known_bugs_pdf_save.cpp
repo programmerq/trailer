@@ -14,8 +14,7 @@
 #include <QImage>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfDocument>
-#include <QPdfDocumentRenderOptions>
+#include "pdf/PdfiumDocument.h"
 #include <QPdfWriter>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
@@ -69,11 +68,11 @@ bool writeCropped(const QString &in, const QString &out, double left, double top
 
 QList<int> pageWidthList(const QString &path) {
     QList<int> widths;
-    QPdfDocument pdf;
-    if (pdf.load(path) != QPdfDocument::Error::None)
+    const auto pdf = PdfiumDocument::open(path, QString(), nullptr);
+    if (!pdf)
         return widths;
-    for (int i = 0; i < pdf.pageCount(); ++i)
-        widths << qRound(pdf.pagePointSize(i).width());
+    for (int i = 0; i < pdf->pageCount(); ++i)
+        widths << qRound(pdf->pageSize(i).width());
     return widths;
 }
 
@@ -318,12 +317,11 @@ const QString kForeignKeys =
 // the file at `path` with annotations on. Empty when nothing red is painted.
 QRectF paintedRedBox(const QString &path, int page) {
     constexpr int kScale = 2; // pixels per point
-    QPdfDocument pdf;
-    if (pdf.load(path) != QPdfDocument::Error::None)
+    const auto pdf = PdfiumDocument::open(path, QString(), nullptr);
+    if (!pdf)
         return {};
-    QPdfDocumentRenderOptions options;
-    options.setRenderFlags(QPdfDocumentRenderOptions::RenderFlag::Annotations);
-    const QImage image = pdf.render(page, (pdf.pagePointSize(page) * kScale).toSize(), options)
+    const QImage image = pdf->render(page, (pdf->pageSize(page) * kScale).toSize(), {},
+                                     PdfiumDocument::Annotations)
                              .convertToFormat(QImage::Format_RGB32);
     QRect box;
     for (int y = 0; y < image.height(); ++y) {
@@ -338,10 +336,10 @@ QRectF paintedRedBox(const QString &path, int page) {
 }
 
 QSize displayedPageSize(const QString &path, int page) {
-    QPdfDocument pdf;
-    if (pdf.load(path) != QPdfDocument::Error::None)
+    const auto pdf = PdfiumDocument::open(path, QString(), nullptr);
+    if (!pdf)
         return {};
-    return pdf.pagePointSize(page).toSize();
+    return pdf->pageSize(page).toSize();
 }
 
 bool sameRect(const QRectF &a, const QRectF &b, double tolerance) {

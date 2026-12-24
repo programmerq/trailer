@@ -25,8 +25,8 @@
 #include <QMouseEvent>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfDocument>
-#include <QPdfView>
+#include "pdf/PdfiumDocument.h"
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QRect>
 #include <QSizeF>
@@ -220,7 +220,7 @@ void TestUatPdfPages::uat_pdf_035_insertUndoRedo() {
 // UAT-PDF-056 — Crop is undoable.
 //
 // Open a PDF, crop a page, undo, verify the rendered page geometry
-// matches the original. QPdfDocument::pagePointSize returns the
+// matches the original. PdfiumDocument::pageSize returns the
 // /CropBox dimensions (falling back to /MediaBox), so a crop changes
 // pagePointSize and the undo must restore it.
 void TestUatPdfPages::uat_pdf_056_cropUndoRedo() {
@@ -241,23 +241,22 @@ void TestUatPdfPages::uat_pdf_056_cropUndoRedo() {
     QVERIFY(doc);
     QCOMPARE(doc->pageCount(), 2);
 
-    // Pull the QPdfDocument out via the QPdfView the adapter
-    // installs in MainWindow. QPdfDocument::pagePointSize reflects
+    // Pull the QPdfDocument out via the PageView the adapter
+    // installs in MainWindow. PdfiumDocument::pageSize reflects
     // /CropBox (falling back to /MediaBox), so cropping changes
     // pagePointSize and the undo must restore it.
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY2(view && view->document(),
-             "MainWindow should host a QPdfView with a document");
-    QPdfDocument *qpdf = view->document();
+             "MainWindow should host a PageView with a document");
 
-    const QSizeF originalSize = qpdf->pagePointSize(0);
+    const QSizeF originalSize = view->document()->pageSize(0);
     QVERIFY(!originalSize.isEmpty());
 
     // Crop 20 points off each edge. Resulting visible area should
     // shrink by 40pt in each dimension.
     QVERIFY(doc->cropPage(0, 20.0, 20.0, 20.0, 20.0));
     QApplication::processEvents();
-    const QSizeF croppedSize = qpdf->pagePointSize(0);
+    const QSizeF croppedSize = view->document()->pageSize(0);
     QVERIFY2(croppedSize.width() < originalSize.width() - 30.0,
              "Crop must shrink the visible width by ~40pt");
     QVERIFY2(croppedSize.height() < originalSize.height() - 30.0,
@@ -267,7 +266,7 @@ void TestUatPdfPages::uat_pdf_056_cropUndoRedo() {
 
     doc->undo();
     QApplication::processEvents();
-    const QSizeF afterUndo = qpdf->pagePointSize(0);
+    const QSizeF afterUndo = view->document()->pageSize(0);
     // After undo the page should be back to its original geometry —
     // allow 1pt tolerance because QPdfWriter may quantise differently
     // on the reload path through the temp file.
@@ -283,7 +282,7 @@ void TestUatPdfPages::uat_pdf_056_cropUndoRedo() {
 
     doc->redo();
     QApplication::processEvents();
-    const QSizeF afterRedo = qpdf->pagePointSize(0);
+    const QSizeF afterRedo = view->document()->pageSize(0);
     QVERIFY2(afterRedo.width() < originalSize.width() - 30.0,
              "Redo must re-apply the crop");
 }
@@ -341,10 +340,9 @@ void TestUatPdfPages::uat_pdf_058_dragCropAppliesEndToEnd() {
     QCOMPARE(static_cast<int>(overlay->activeTool()),
              static_cast<int>(AnnotationTool::CropRect));
 
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view && view->document());
-    QPdfDocument *qpdf = view->document();
-    const QSizeF originalSize = qpdf->pagePointSize(0);
+    const QSizeF originalSize = view->document()->pageSize(0);
     QVERIFY(!originalSize.isEmpty());
 
     // Draw a crop rectangle well inside the viewport, then read back the
@@ -376,7 +374,7 @@ void TestUatPdfPages::uat_pdf_058_dragCropAppliesEndToEnd() {
     QApplication::sendEvent(overlay, &enter);
     QApplication::processEvents();
 
-    const QSizeF croppedSize = qpdf->pagePointSize(0);
+    const QSizeF croppedSize = view->document()->pageSize(0);
     QVERIFY2(croppedSize.width() < originalSize.width() - 1.0 ||
                  croppedSize.height() < originalSize.height() - 1.0,
              qPrintable(QStringLiteral("drag-crop must shrink the page: was %1x%2, now %3x%4")

@@ -21,12 +21,8 @@
 #include <vector>
 
 class QIODevice;
-class QPdfDocument;
-class QPdfSearchModel;
-class QPdfBookmarkModel;
-class QIdentityProxyModel;
-class QPdfView;
-class QStackedWidget;
+class QObject;
+class QStandardItemModel;
 template <typename T> class QFutureWatcher;
 // tests/test_adapters.cpp — befriended so the desync test seam below
 // stays private instead of shipping as callable production API.
@@ -37,7 +33,8 @@ namespace trailer {
 class AnnotationOverlay;
 class FormOverlay;
 class SelectableTextLayer;
-class TwoPageView;
+class PageView;
+class PdfiumDocument;
 
 class PdfDocument : public IDocument {
   public:
@@ -136,12 +133,12 @@ class PdfDocument : public IDocument {
     // expose an empty layer). Text-aware markup tools are offered.
     bool hasTextLayer() const override { return m_valid; }
 
-    // Per-page native-text probe: true iff Qt PDF can extract a non-
+    // Per-page native-text probe: true iff PDFium can extract a non-
     // empty text string for this page (a born-digital page, as opposed
     // to an image-only scan). Cheap enough to call on page change.
     bool pageHasText(int page) const override;
 
-    // PDF outline (Table of Contents) — backed by QPdfBookmarkModel,
+    // PDF outline (Table of Contents) — read from PDFium into a QStandardItemModel,
     // lazily constructed on first access. Empty for documents without
     // an /Outlines tree; hasOutline() pre-checks rowCount so the
     // Sidebar picker can grey-out the TOC mode entry.
@@ -240,7 +237,7 @@ class PdfDocument : public IDocument {
     // (saveBeginQpdfPhase) does only thread-safe qpdf work and may
     // be called from a worker thread. The second phase
     // (saveCommitOnUi) must run on the UI thread because it touches
-    // QPdfDocument and QPdfView. MainWindow uses these via
+    // the PDFium document and PageView. MainWindow uses these via
     // QtConcurrent::run + QFutureWatcher to keep the UI responsive
     // during multi-second saves on large or heavily-redacted PDFs.
     // The synchronous save() above is kept for tests and for
@@ -263,8 +260,8 @@ class PdfDocument : public IDocument {
     // with another save on this document.
     std::optional<SaveContext> saveBeginQpdfPhase(const QString &newPath);
     // Publishes a successful saveBeginQpdfPhase result: rename the
-    // temp file (for same-file overwrite), reload QPdfDocument and
-    // re-attach the view / search model. UI-thread only. Returns
+    // temp file (for same-file overwrite), reopen the PDFium document and
+    // re-attach the view and search. UI-thread only. Returns
     // true on success.
     bool saveCommitOnUi(const SaveContext &ctx);
 
@@ -319,80 +316,20 @@ class PdfDocument : public IDocument {
     bool unlock(const QString &password);
 
     // Test seam (mirrors setPasswordPrompt): supply a QIODevice the background
-    // document-open loads QPdfDocument from, so the structural perf harness can
+    // document-open reads the PDF through, so the structural perf harness can
     // observe which thread performs the open's file reads. The factory is
     // invoked ON THE WORKER THREAD and must return a fresh, unparented,
-    // read-only QIODevice built from `path`; the worker takes ownership
-    // (parents it to the loaded QPdfDocument). Unset (default) loads directly
+    // read-only QIODevice built from `path`; the engine document takes
+    // ownership and reads through it. Unset (default) loads directly
     // from the path. Never used in production paths.
     using LoadDeviceFactory = std::function<QIODevice *(const QString &path)>;
     static void setLoadDeviceFactoryForTesting(LoadDeviceFactory factory);
 
-    // --- Test instrumentation (always compiled, negligible cost) ---
-    // Mirrors the PdfEditor::resetInstrumentation() pattern (see PdfEditor.h).
-    // s_pagePointSizeEngineCalls counts every call that actually reaches
-    // QPdfDocument::pagePointSize() — i.e. every pdfium page-dictionary
-    // lookup, cache misses only. The structural perf guard
-    // (tests/test_perf_page_geometry.cpp) asserts a COUNT bound on it, so the
-    // O(pages)-per-coordinate-conversion regression this counter was added for
-    // cannot silently return. Never wall-clock time.
-    static qint64 pagePointSizeEngineCalls() {
-        return s_pagePointSizeEngineCalls.load(std::memory_order_relaxed);
-    }
-    static void resetInstrumentation() {
-        s_pagePointSizeEngineCalls.store(0, std::memory_order_relaxed);
-    }
-
   private:
-    // --- Page-geometry metrics cache (perf) ---------------------------------
-    //
-    // QPdfDocument::pagePointSize() is NOT a cheap field read: each call takes
-    // the document mutex and asks pdfium to resolve the page dictionary and
-    // its inherited /CropBox — order microseconds. The continuous-mode page
-    // origin needs three whole-document aggregates (widest page, the running
-    // Y offset of a page, total content height), so computing them inline made
-    // every single document->view coordinate conversion O(pageCount). Those
-    // conversions run per polygon point, per annotation, per mouse move, so
-    // the real cost was O(points x pages) — 739,417 pagePointSize calls to
-    // open one 2603-page PDF (measured; see the PR that added this).
-    //
-    // The fix is to resolve every page size exactly ONCE per loaded page graph
-    // and keep the aggregates alongside, so a coordinate conversion is O(1)
-    // arithmetic. All values are in PDF points (zoom-independent) so a zoom
-    // change does not invalidate anything.
-    struct PageMetrics {
-        // Per-page /CropBox size in points. Index == page index.
-        std::vector<QSizeF> sizes;
-        // Prefix sums of page heights in points: yOffsets[i] is the summed
-        // height of pages [0, i). Size is sizes.size() + 1, so yOffsets.back()
-        // is the total stacked height.
-        std::vector<double> yOffsets;
-        // Widest page, points.
-        double maxWidth = 0.0;
-    };
-    // Built lazily on first use, dropped by invalidatePageMetrics(). mutable
-    // because the const coordinate/geometry probes populate it.
-    mutable std::optional<PageMetrics> m_pageMetrics;
-    // Returns the metrics for the currently loaded page graph, building them
-    // on first call. Null when there is no valid document.
-    const PageMetrics *pageMetrics() const;
-    // Drop the cache. Wired to QPdfDocument::statusChanged in
-    // attachDocSignals() so EVERY load()/close() — the deferred open, unlock,
-    // recoverFrom, and the reloadViewerFromEditor after any page-graph
-    // mutation (rotate/delete/move/insert/crop, all of which can change page
-    // sizes) — invalidates centrally, rather than relying on each call site
-    // remembering to.
-    void invalidatePageMetrics() const { m_pageMetrics.reset(); }
-    // Connect the per-document signals PdfDocument needs (currently just the
-    // metrics invalidation). Called once, when m_doc is first adopted.
-    void attachDocSignals();
-    // Cached page size in points. The ONLY route to QPdfDocument::pagePointSize
-    // inside this class — going direct re-introduces the per-call pdfium hit
-    // this cache exists to remove.
+    // Page size in points, read once per engine document on the open worker
+    // (PdfiumDocument::pageSizes); a vector lookup, no engine call. Page
+    // geometry in the viewport belongs to the PageView.
     QSizeF pagePoints(int page) const;
-
-    // Test instrumentation counter (see the accessor above).
-    static std::atomic<qint64> s_pagePointSizeEngineCalls;
 
     // Test seam only, private + friend-fenced so no production caller
     // can reach it: drop the qpdf command stacks while leaving the
@@ -448,21 +385,12 @@ class PdfDocument : public IDocument {
     void startBackgroundLoad();
 
     // --- Off-GUI-thread initial document open ---
-    // The residual synchronous open cost is QPdfDocument::load. It now runs on
-    // a worker thread kicked from the ctor: the worker constructs a
-    // QPdfDocument (worker affinity), loads it (its file reads therefore run
-    // OFF the GUI thread), then moveToThread()s it back to the GUI thread and
-    // hands the raw pointer back for adoption. The raw pointer keeps the QFuture
-    // result trivially copyable and lets m_doc (a unique_ptr) adopt it directly.
+    // PdfiumDocument::open (PDFium's cross-reference parse and the page-size
+    // read) runs on a worker thread kicked from the ctor, so its file reads run
+    // off the GUI thread; the GUI thread adopts the shared document.
     struct DocOpenResult {
-        QPdfDocument *doc = nullptr; // heap-allocated on the worker, moved to
-                                     // the GUI thread; adopted into m_doc
-        // The QPdfDocument::Error is collapsed to two flags here so this header
-        // needs only a forward declaration of QPdfDocument (the enum is nested
-        // and cannot be named on a forward-declared type). The worker computes
-        // them from the real error code (it includes <QPdfDocument>).
-        bool ok = false;            // load succeeded (Error::None)
-        bool needsPassword = false; // load failed with IncorrectPassword
+        std::shared_ptr<PdfiumDocument> doc; // null when the open failed
+        bool needsPassword = false;          // the open failed on a password
     };
     // Kicked once from the ctor. Non-blocking: the reads happen on the worker.
     void startDocOpen();
@@ -473,17 +401,17 @@ class PdfDocument : public IDocument {
     // result on the calling (GUI) thread. Idempotent. The file reads still
     // happened on the worker — this only *waits*, it does not read.
     void ensureDocLoaded();
-    // GUI-thread adoption of the worker's loaded QPdfDocument: take ownership
+    // GUI-thread adoption of the worker's PdfiumDocument: take ownership
     // into m_doc, set m_valid / m_needsPassword, and — if a placeholder view
     // container is waiting — swap in the real view. Idempotent (the released
     // watcher makes a second call a no-op).
     void adoptDocOpenResult();
     // QFutureWatcher::finished slot for the doc-open future.
     void onDocOpenFinished();
-    // Builds the real QPdfView (or a "Could not open" label) + overlays as a
+    // Builds the real PageView (or a "Could not open" label) + overlays as a
     // child of `parent` and returns it. Called two ways: directly from
     // createView when the open already settled — the widget is returned as-is,
-    // preserving the long-standing "createView returns the QPdfView" contract —
+    // preserving the long-standing "createView returns the PageView" contract —
     // and from adoptDocOpenResult, which mounts the returned widget into the
     // placeholder container after the worker finishes. Extracted from the former
     // createView body.
@@ -517,16 +445,11 @@ class PdfDocument : public IDocument {
 
     void applyViewMode();
     void applyZoomFactor(double factor);
-    // Sets the QPdfView's search-highlight colour AND pins its ::Dark
-    // canvas-surround role to the current ::Base colour (see
-    // refreshViewPalette()). Called at construction (buildRealView) and
-    // again whenever the app theme changes, so the pin never goes stale.
-    static void applyViewPalette(QPdfView *view);
     // Fit the freshly-opened doc into the viewport on first show.
     // Caps at 100% — small documents stay at actual size rather than
     // being upscaled. One-shot: subsequent currentDocumentChanged
     // events leave the user's zoom alone.
-    void applyInitialFitZoom(QPdfView *view);
+    void applyInitialFitZoom(PageView *view);
 
   public:
     // Test seam, mirroring ImageDocument::triggerInitialZoomForTest(): fire
@@ -534,7 +457,7 @@ class PdfDocument : public IDocument {
     // does, so a headless test can prove that a (Custom, 0.0) "not captured"
     // sentinel left that decision still REACHABLE rather than silently
     // consuming it. No-op without a view. Defined out-of-line because
-    // QPdfView is only forward-declared here.
+    // PageView is only forward-declared here.
     void triggerInitialZoomForTest();
 
   private:
@@ -544,10 +467,10 @@ class PdfDocument : public IDocument {
     // overlay paints as "current" — it does not move the viewport, so a
     // match outside the current page/scroll position is selected but
     // invisible (the real dogfooding bug: "it selects the next match but
-    // doesn't jump me to the next match"). QPdfSearchModel::resultAtIndex
-    // returns a QPdfLink; QPdfPageNavigator::jump(QPdfLink) is the same
-    // navigation primitive goToPage()/goToOutlineEntry() use, so advancing a
-    // search match behaves exactly like any other page-change. No-op when
+    // doesn't jump me to the next match"). It calls
+    // PageView::ensureVisible on the match, the same primitive goToPage() and
+    // goToOutlineEntry() use, so advancing a search match behaves like any
+    // other page change. No-op when
     // index is out of range (including -1, used to clear the selection).
     void applySearchResultIndex(int index);
     // Called from the search model's rowsInserted signal on the GUI
@@ -576,15 +499,30 @@ class PdfDocument : public IDocument {
     // Test-only: when set, writeRecoverySnapshot() returns false immediately.
     // See setForceRecoverySnapshotFailureForTesting().
     bool m_forceRecoverySnapshotFailureForTesting = false;
-    std::unique_ptr<QPdfDocument> m_doc;
-    std::unique_ptr<QPdfSearchModel> m_searchModel;
-    // QPdfBookmarkModel is lazy: only created the first time
-    // outlineModel() is called, so PDFs we never open a TOC view on
-    // don't pay for the tree walk. The proxy remaps the model's
-    // Title role onto Qt::DisplayRole so vanilla QTreeView shows
-    // the bookmark titles without a custom delegate.
-    mutable std::unique_ptr<QPdfBookmarkModel> m_bookmarkModel;
-    mutable std::unique_ptr<QIdentityProxyModel> m_outlineProxy;
+    // The engine document. Shared with the page view's render worker, which
+    // may hold it a little longer than we do. Replaced, never mutated, when
+    // the document reloads (edit, save, recover).
+    std::shared_ptr<PdfiumDocument> m_doc;
+    // Replace m_doc and everything derived from it (page metrics, outline,
+    // search, the view's layout).
+    void adoptEngineDocument(std::shared_ptr<PdfiumDocument> doc);
+    // Search: matches stream in page order from a worker.
+    struct SearchHit {
+        int page = -1;
+        std::vector<QRectF> rects;
+    };
+    std::vector<SearchHit> m_searchHits;
+    QString m_searchQuery;
+    std::shared_ptr<std::atomic<bool>> m_searchCancel;
+    // Context the search worker posts its results through; reset (and with
+    // it any result still queued) whenever the search restarts.
+    std::unique_ptr<QObject> m_searchContext;
+    void startSearch();
+    void onSearchHits(std::vector<SearchHit> hits);
+    // Built on first use from the engine's outline: DisplayRole = title,
+    // kOutlinePageRole = 0-based destination page.
+    mutable std::unique_ptr<QStandardItemModel> m_outlineModel;
+    void ensureOutlineModel() const;
     // shared_ptr (not unique_ptr) so the background worker can hand the
     // parsed editor back through a copyable QFuture result and the GUI thread
     // can adopt it here by move (see startBackgroundLoad / adoptBackgroundLoadResult).
@@ -599,23 +537,15 @@ class PdfDocument : public IDocument {
     // destruction; reset on the next Save (which repoints m_editor at the
     // backing file).
     std::unique_ptr<ScopedTempFile> m_recoveryBackingFile;
-    QPointer<QPdfView> m_view;
+    // GUI-thread context for every connection that calls back into this
+    // object (IDocument is not a QObject). Reset first in the destructor, so
+    // the view and overlays, which can outlive us, never call into a dead
+    // document.
+    std::unique_ptr<QObject> m_signalContext = std::make_unique<QObject>();
+    QPointer<PageView> m_view;
     QPointer<AnnotationOverlay> m_overlay;
     QPointer<SelectableTextLayer> m_textLayer;
     QPointer<FormOverlay> m_formOverlay;
-    // Two-Pages wiring:
-    // createView returns a QStackedWidget holding the QPdfView surface
-    // (Single/Continuous, unchanged) at index 0 and the custom TwoPageView
-    // (Two-Pages mode) at index 1. applyViewMode swaps the visible page.
-    QPointer<QStackedWidget> m_viewStack;
-    QPointer<TwoPageView> m_twoPageView;
-    // Live current page (0-based leading page of the top-most visible spread)
-    // reported by TwoPageView as the user free-scrolls in Two-Pages mode. The
-    // hidden QPdfView navigator can't observe that surface's scrolling, so
-    // currentPage() reads this instead when m_viewMode == TwoPages, keeping the
-    // sidebar current-page highlight live. Updated by a signal, never scrolled
-    // back (no feedback loop).
-    int m_twoPageCurrentPage = 0;
     AnnotationStore m_annotations;
     SelectableTextStore m_selectableText;
     ViewMode m_viewMode = ViewMode::Continuous;
@@ -694,7 +624,7 @@ class PdfDocument : public IDocument {
     // public setLoadDeviceFactoryForTesting). Null in production.
     static LoadDeviceFactory s_loadDeviceFactory;
     // The container returned by createView. Holds the "Loading…" placeholder
-    // until the open settles, then buildRealView() swaps in the QPdfView. A
+    // until the open settles, then buildRealView() swaps in the PageView. A
     // QPointer so a container destroyed by its parent (tab close mid-load)
     // reads back null in the finished slot.
     QPointer<QWidget> m_viewContainer;

@@ -111,20 +111,24 @@ images (an offscreen `QWidget::grab()` is fine). Don't commit screenshots to the
 
 ## Build
 
-Needs CMake ≥ 3.24, a C++20 compiler, qpdf ≥ 11, ONNX Runtime 1.25, and Qt ≥ 6.6 with Core,
-Concurrent, Gui, Widgets, Network, Svg, Test, Pdf, PdfWidgets and PrintSupport (and DBus on
-Linux). Many distros package QtPdf separately, and Ubuntu 24.04's Qt (6.4) is too old.
+Needs CMake ≥ 3.24, a C++20 compiler, qpdf ≥ 11, ONNX Runtime 1.25, PDFium, and Qt ≥ 6.6 with
+Core, Concurrent, Gui, Widgets, Network, Svg, Test and PrintSupport (and DBus on Linux).
+Ubuntu 24.04's Qt (6.4) is too old.
 
     cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="<qt>;<ort>"
     cmake --build build --parallel 4      # always pass a number: bare -j/--parallel is unbounded
 
 - **Cloud sessions (Claude Code on the web):** the SessionStart hook runs
-  `scripts/session-setup.sh`. It installs Qt 6.11 with QtPdf, qpdf 11.9, GCC, CMake and Ninja from
+  `scripts/session-setup.sh`. It installs Qt 6.11, qpdf 11.9, GCC, CMake and Ninja from
   conda-forge, and ONNX Runtime from NuGet, into `/opt`, then writes
   `/etc/profile.d/trailer-toolchain.sh`. If CMake can't find Qt, `source` that file. Build with
   its compiler: the conda Qt needs its own libstdc++.
 - **ONNX Runtime:** found via `CMAKE_PREFIX_PATH` or `TRAILER_ORT_ROOT`; otherwise configure
   downloads it (SHA-pinned). There is no upstream macOS x86_64 build, and no ML-off option yet.
+- **PDFium:** `cmake/Pdfium.cmake` downloads the SHA-pinned `bblanchon.PDFium` NuGet package
+  (`TRAILER_PDFIUM_ROOT` for an unpacked copy, env `TRAILER_PDFIUM_NUPKG` for a fetched
+  `.nupkg`). Every PDFium call takes one process-wide lock (`src/pdf/PdfiumDocument.cpp`);
+  never call `FPDF_*` outside that file.
 - **qpdf:** configure accepts any version, but only 11 and later are supported (CI uses Ubuntu
   24.04's 11.9). qpdf 12 made `QPDFObjectHandle`'s accessors const and 11.9's aren't, so don't
   call them through a const handle: it compiles against 12 and fails on CI.
@@ -173,7 +177,8 @@ Without `offscreen`, a test that closes a dirty window waits on the unsaved-chan
     src/app/         lifecycle, file-open routing, menus shared with the no-window state
     src/document/    IDocument, PdfAdapter, ImageAdapter, PdfEditor (qpdf), PdfCommand, RecoveryStore
     src/annotation/  annotation types, AnnotationStore
-    src/ui/          MainWindow (5.7k lines: split it, don't grow it), DocumentView, overlays, dialogs
+    src/pdf/         PdfiumDocument: the only code that calls PDFium (render, text, search, outline)
+    src/ui/          MainWindow (5.7k lines: split it, don't grow it), DocumentView, PageView, overlays, dialogs
     src/ml/          MlScheduler (one worker, priority queue), OnnxSession, ModelRegistry/Downloader
     src/update/      signed update feed, checker, installer hand-off
     src/platform/    Foo.mm + Foo_stub.cpp per native feature;  src/settings/  settings.toml, AppPaths

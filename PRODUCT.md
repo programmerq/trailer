@@ -74,7 +74,7 @@ document size N:
 
 What this can't promise: a non-linearized PDF keeps its cross-reference table at the end of the
 file, and the engine parses all of it before page one, so a 100,000-page file costs a little
-more than a 1-page one (about 0.15 s of CPU with QtPdf). A damaged file needs a full scan. The
+more than a 1-page one (about 0.15 s of CPU, measured with QtPdf's PDFium). A damaged file needs a full scan. The
 GUI thread may also keep a small record per page (page sizes for scrolling), built in a few
 instructions each ([GUI-thread work grows with page count: layout, sidebar and thumbnails](todo/2026-10-15-gui-work-grows-with-pages.md) sets the bound). None of this may block the GUI thread.
 

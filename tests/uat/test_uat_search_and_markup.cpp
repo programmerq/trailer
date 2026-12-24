@@ -7,7 +7,7 @@
 // These cases are deliberately thin: they drive the same public entry
 // points a user would hit (menu actions, toolbar actions, mouse drags
 // on the overlay) and assert on observable state (the document's
-// AnnotationStore, the QPdfView's search model). When a case starts
+// AnnotationStore, the PageView's search model). When a case starts
 // failing, the fix lives in the matching source unit, not here.
 
 #include "annotation/AnnotationStore.h"
@@ -47,9 +47,7 @@
 #include <QMouseEvent>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfPageNavigator>
-#include <QPdfSearchModel>
-#include <QPdfView>
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QPlainTextEdit>
 #include <QPointingDevice>
@@ -320,19 +318,31 @@ void grabTo(QWidget *w, const QString &name) {
     qInfo().noquote() << "SCREENSHOT" << path;
 }
 
-// Reads the 0-based page of the currently-seeded search match straight
-// from the view's search model (the same Page role pagesWithSearchMatches
-// walks). Returns -1 if there's no current match.
-int currentSeedPage(QPdfView *view) {
-    if (!view || !view->searchModel())
-        return -1;
-    const int idx = view->currentSearchResultIndex();
-    if (idx < 0 || idx >= view->searchModel()->rowCount(QModelIndex()))
-        return -1;
-    return view->searchModel()
-        ->index(idx, 0)
-        .data(static_cast<int>(QPdfSearchModel::Role::Page))
-        .toInt();
+// The document shown in `view`'s window (the current tab).
+IDocument *docOf(PageView *view) {
+    auto *mw = view ? qobject_cast<MainWindow *>(view->window()) : nullptr;
+    auto *dv = mw ? mw->findChild<DocumentView *>() : nullptr;
+    return dv ? dv->currentDocument() : nullptr;
+}
+
+// How many matches the current search has found so far.
+int searchCount(PageView *view) {
+    IDocument *doc = docOf(view);
+    return doc ? doc->searchMatchCount() : 0;
+}
+
+// 0-based index of the current match, or -1.
+int searchIndex(PageView *view) {
+    IDocument *doc = docOf(view);
+    const int oneBased = doc ? doc->currentSearchMatchIndex() : -1;
+    return oneBased > 0 ? oneBased - 1 : -1;
+}
+
+// The 0-based page of the match painted as current, read from the overlay
+// that paints it. Returns -1 if there's no current match.
+int currentSeedPage(PageView *view) {
+    auto *overlay = view ? view->findChild<AnnotationOverlay *>() : nullptr;
+    return overlay ? overlay->currentSearchHighlightPageForTest() : -1;
 }
 
 // Writes a one-page PDF that imitates the structure an OCR tool
@@ -410,24 +420,6 @@ QString writeInvisibleRenderModePdf(const QString &path, const QString &text) {
     f.write(out);
     f.close();
     return path;
-}
-
-// Reproduces PdfDocument::createView()'s pageOriginInView lambda
-// (PdfAdapter.cpp) for the SinglePage / one-page case, using only
-// QPdfView's public API — lets a UAT test convert a doc-space point into
-// the exact view-pixel point the real adapter places it at, without
-// reaching into PdfAdapter's private lambda captures.
-QPointF singlePageOriginInView(QPdfView *view, QSizeF pagePointSize) {
-    const double z = view->zoomFactor();
-    const QMargins m = view->documentMargins();
-    const QSize vp = view->viewport()->size();
-    const double pw = pagePointSize.width() * z;
-    const double contentW = pw + m.left() + m.right();
-    const double contentH = pagePointSize.height() * z + m.top() + m.bottom();
-    const double extraX = std::max(0.0, (vp.width() - contentW) / 2.0);
-    const double extraY = std::max(0.0, (vp.height() - contentH) / 2.0);
-    return QPointF(extraX + m.left() - view->horizontalScrollBar()->value(),
-                   extraY + m.top() - view->verticalScrollBar()->value());
 }
 
 // Sends a synthesized QKeyEvent directly to `target`. Same rationale
@@ -599,15 +591,15 @@ void TestUatSearchAndMarkup::uat_vwr_061_findMatchesInPdfText() {
     lineEdit->setText(keyword);
     QApplication::processEvents();
 
-    auto *view = mw->findChild<QPdfView *>();
-    QVERIFY2(view, "QPdfView not found in MainWindow children");
+    auto *view = mw->findChild<PageView *>();
+    QVERIFY2(view, "PageView not found in MainWindow children");
 
     // QPdfSearchModel::setSearchString kicks off an async search. Wait
     // up to five seconds for at least one match to land. If this times
     // out with a PDF that contains the literal keyword as selectable
     // text, search is broken — which is what the user reported.
     QTRY_VERIFY_WITH_TIMEOUT(
-        view->searchModel() != nullptr && view->searchModel()->rowCount(QModelIndex()) > 0, 5000);
+        searchCount(view) > 0, 5000);
 
     // The model having matches isn't enough: the view also has to be
     // told which match is current so it scrolls to and emphasises the
@@ -615,7 +607,7 @@ void TestUatSearchAndMarkup::uat_vwr_061_findMatchesInPdfText() {
     // async search populates, the user sees "nothing" — which is the
     // exact regression this case guards against. Poll so a late assign
     // from a rowsInserted slot still counts.
-    QTRY_VERIFY_WITH_TIMEOUT(view->currentSearchResultIndex() >= 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(searchIndex(view) >= 0, 5000);
 }
 
 // UAT-VWR-061b — Find matches in a PDF whose text layer is invisible
@@ -659,13 +651,13 @@ void TestUatSearchAndMarkup::uat_vwr_061b_findMatchesInOcrLayerPdf() {
     lineEdit->setText(keyword);
     QApplication::processEvents();
 
-    auto *view = mw->findChild<QPdfView *>();
-    QVERIFY2(view, "QPdfView not found in MainWindow children");
+    auto *view = mw->findChild<PageView *>();
+    QVERIFY2(view, "PageView not found in MainWindow children");
 
     QTRY_VERIFY_WITH_TIMEOUT(
-        view->searchModel() != nullptr && view->searchModel()->rowCount(QModelIndex()) > 0, 5000);
+        searchCount(view) > 0, 5000);
 
-    QTRY_VERIFY_WITH_TIMEOUT(view->currentSearchResultIndex() >= 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(searchIndex(view) >= 0, 5000);
 }
 
 // UAT-VWR-062 — Find Next / Find Previous advance and wrap.
@@ -705,38 +697,37 @@ void TestUatSearchAndMarkup::uat_vwr_062_findNextPrevWrap() {
     QVERIFY(lineEdit);
     lineEdit->setText(keyword);
 
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view);
     // Wait for all `copies` matches to land. QPdfSearchModel streams
     // rowsInserted as the worker finds each hit; if we only wait for
     // rowCount > 0, the wrap assertion below races the worker.
-    QTRY_VERIFY_WITH_TIMEOUT(view->searchModel() != nullptr &&
-                                 view->searchModel()->rowCount(QModelIndex()) >= copies,
+    QTRY_VERIFY_WITH_TIMEOUT(searchCount(view) >= copies,
                              5000);
-    QTRY_VERIFY_WITH_TIMEOUT(view->currentSearchResultIndex() >= 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(searchIndex(view) >= 0, 5000);
 
     auto *bar = mw->findChild<SearchBar *>();
     QVERIFY(bar);
-    const int startIdx = view->currentSearchResultIndex();
+    const int startIdx = searchIndex(view);
     QCOMPARE(startIdx, 0);
 
     emit bar->findNextRequested();
     QApplication::processEvents();
-    QCOMPARE(view->currentSearchResultIndex(), 1);
+    QCOMPARE(searchIndex(view), 1);
 
     emit bar->findNextRequested();
     QApplication::processEvents();
-    QCOMPARE(view->currentSearchResultIndex(), 2);
+    QCOMPARE(searchIndex(view), 2);
 
     // Wrap forward.
     emit bar->findNextRequested();
     QApplication::processEvents();
-    QCOMPARE(view->currentSearchResultIndex(), 0);
+    QCOMPARE(searchIndex(view), 0);
 
     // Wrap backward.
     emit bar->findPreviousRequested();
     QApplication::processEvents();
-    QCOMPARE(view->currentSearchResultIndex(), copies - 1);
+    QCOMPARE(searchIndex(view), copies - 1);
 }
 
 // UAT-VWR-067 — The search bar shows an "X of Y" match counter.
@@ -770,11 +761,10 @@ void TestUatSearchAndMarkup::uat_vwr_067_searchShowsMatchCounter() {
     QVERIFY(searchBar);
     searchBar->setQuery(keyword);
 
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view);
     // Let the search worker stream in all matches.
-    QTRY_VERIFY_WITH_TIMEOUT(view->searchModel() != nullptr &&
-                                 view->searchModel()->rowCount(QModelIndex()) >= copies,
+    QTRY_VERIFY_WITH_TIMEOUT(searchCount(view) >= copies,
                              5000);
 
     // The counter is the SearchBar's only QLabel; it is always visible
@@ -834,7 +824,7 @@ void TestUatSearchAndMarkup::uat_vwr_068_searchSeedsFirstMatchAtOrAfterCurrentPa
     auto *lineEdit = searchBar->findChild<QLineEdit *>();
     QVERIFY(lineEdit);
 
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view);
 
     const int knownTotal = static_cast<int>(matchPages.size());
@@ -856,10 +846,9 @@ void TestUatSearchAndMarkup::uat_vwr_068_searchSeedsFirstMatchAtOrAfterCurrentPa
         QTRY_COMPARE_WITH_TIMEOUT(doc->currentPage(), page, 2000);
         lineEdit->setText(keyword);
         QApplication::processEvents();
-        QTRY_VERIFY_WITH_TIMEOUT(view->searchModel() != nullptr &&
-                                     view->searchModel()->rowCount(QModelIndex()) == knownTotal,
+        QTRY_VERIFY_WITH_TIMEOUT(searchCount(view) == knownTotal,
                                  5000);
-        QTRY_VERIFY_WITH_TIMEOUT(view->currentSearchResultIndex() >= 0, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(searchIndex(view) >= 0, 5000);
         seedPage = currentSeedPage(view);
     };
 
@@ -884,7 +873,7 @@ void TestUatSearchAndMarkup::uat_vwr_068_searchSeedsFirstMatchAtOrAfterCurrentPa
     //     match): the seed wraps to index 0 (page 2's match).
     seedFromPage(12);
     QCOMPARE(seedPage, 2);
-    QCOMPARE(view->currentSearchResultIndex(), 0);
+    QCOMPARE(searchIndex(view), 0);
 }
 
 // UAT-VWR-069 — The position-aware seed preserves whole-document
@@ -925,7 +914,7 @@ void TestUatSearchAndMarkup::uat_vwr_069_searchSeedPreservesWholeDocumentCoverag
     auto *lineEdit = searchBar->findChild<QLineEdit *>();
     QVERIFY(lineEdit);
 
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view);
 
     const int knownTotal = static_cast<int>(matchPages.size());
@@ -936,14 +925,13 @@ void TestUatSearchAndMarkup::uat_vwr_069_searchSeedPreservesWholeDocumentCoverag
 
     lineEdit->setText(keyword);
     QApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(view->searchModel() != nullptr &&
-                                 view->searchModel()->rowCount(QModelIndex()) == knownTotal,
+    QTRY_VERIFY_WITH_TIMEOUT(searchCount(view) == knownTotal,
                              5000);
-    QTRY_VERIFY_WITH_TIMEOUT(view->currentSearchResultIndex() >= 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(searchIndex(view) >= 0, 5000);
 
     // (d) Coverage unchanged: the denominator spans the whole document —
     //     matches before page 9 are still present, not filtered out.
-    QCOMPARE(view->searchModel()->rowCount(QModelIndex()), knownTotal);
+    QCOMPARE(searchCount(view), knownTotal);
     QCOMPARE(doc->searchMatchCount(), knownTotal);
 
     // Seed landed on page 11 (the at/after-page match).
@@ -1014,7 +1002,7 @@ void TestUatSearchAndMarkup::uat_vwr_070_searchSeedTieBreakEarliestOnPage() {
     QVERIFY(searchBar);
     auto *lineEdit = searchBar->findChild<QLineEdit *>();
     QVERIFY(lineEdit);
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view);
 
     doc->goToPage(seedPage);
@@ -1025,17 +1013,16 @@ void TestUatSearchAndMarkup::uat_vwr_070_searchSeedTieBreakEarliestOnPage() {
     QApplication::processEvents();
     // Read the seed only after FULL population (async guard) — same wait
     // as the other position-aware seed tests.
-    QTRY_VERIFY_WITH_TIMEOUT(view->searchModel() != nullptr &&
-                                 view->searchModel()->rowCount(QModelIndex()) == knownTotal,
+    QTRY_VERIFY_WITH_TIMEOUT(searchCount(view) == knownTotal,
                              5000);
-    QTRY_VERIFY_WITH_TIMEOUT(view->currentSearchResultIndex() >= 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(searchIndex(view) >= 0, 5000);
 
     // The seed sits on the seed page…
     QCOMPARE(currentSeedPage(view), seedPage);
     // …and specifically on the EARLIEST model index on that page (the
     // first reading-order occurrence). A regression returning the last
     // match on the seed page would land on index 2 here and fail.
-    QCOMPARE(view->currentSearchResultIndex(), expectedSeedIndex);
+    QCOMPARE(searchIndex(view), expectedSeedIndex);
     QCOMPARE(doc->currentSearchMatchIndex(), expectedSeedIndex + 1); // 1-based counter
 
     grabTo(mw, QStringLiteral("vwr070_tiebreak_earliest_on_page.png"));
@@ -1051,7 +1038,7 @@ void TestUatSearchAndMarkup::uat_vwr_070_searchSeedTieBreakEarliestOnPage() {
 // user, which reads exactly like "it started at match 1" even when the
 // model seeded correctly. This closes that gap: after seeding from a
 // middle page, the document's OWN current page (what the sidebar and the
-// visible QPdfView report) must equal the seeded match's page — not just
+// visible PageView report) must equal the seeded match's page — not just
 // the model's Page role for that row.
 void TestUatSearchAndMarkup::uat_vwr_103_searchSeedScrollsViewportToMatch() {
     QVERIFY(m_scratch.isValid());
@@ -1084,7 +1071,7 @@ void TestUatSearchAndMarkup::uat_vwr_103_searchSeedScrollsViewportToMatch() {
     QVERIFY(searchBar);
     auto *lineEdit = searchBar->findChild<QLineEdit *>();
     QVERIFY(lineEdit);
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view);
 
     const int knownTotal = static_cast<int>(matchPages.size());
@@ -1097,14 +1084,13 @@ void TestUatSearchAndMarkup::uat_vwr_103_searchSeedScrollsViewportToMatch() {
 
     lineEdit->setText(keyword);
     QApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(view->searchModel() != nullptr &&
-                                 view->searchModel()->rowCount(QModelIndex()) == knownTotal,
+    QTRY_VERIFY_WITH_TIMEOUT(searchCount(view) == knownTotal,
                              5000);
-    QTRY_VERIFY_WITH_TIMEOUT(view->currentSearchResultIndex() >= 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(searchIndex(view) >= 0, 5000);
 
     // The model's own seed bookkeeping is already covered by uat_vwr_068;
     // the point of THIS assertion is that the document's ACTUAL current
-    // page — what the sidebar highlights and what the visible QPdfView
+    // page — what the sidebar highlights and what the visible PageView
     // paints — followed the seed to page 11, not left sitting on page 9.
     QCOMPARE(currentSeedPage(view), 11);
     QVERIFY2(doc->currentPage() == 11,
@@ -1113,7 +1099,7 @@ void TestUatSearchAndMarkup::uat_vwr_103_searchSeedScrollsViewportToMatch() {
                                        "expected 11 (the match a user reading page 9 would "
                                        "actually see)")
                             .arg(doc->currentPage())));
-    QCOMPARE(view->pageNavigator()->currentPage(), 11);
+    QCOMPARE(view->currentPage(), 11);
 }
 
 // UAT-VWR-104 — real dogfooding bug: "When I hit enter, it selects the
@@ -1154,7 +1140,7 @@ void TestUatSearchAndMarkup::uat_vwr_104_findNextPreviousScrollViewportToMatch()
     QVERIFY(searchBar);
     auto *lineEdit = searchBar->findChild<QLineEdit *>();
     QVERIFY(lineEdit);
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view);
 
     const int knownTotal = static_cast<int>(matchPages.size());
@@ -1162,10 +1148,9 @@ void TestUatSearchAndMarkup::uat_vwr_104_findNextPreviousScrollViewportToMatch()
     // Seed from page 0: the first match at/after page 0 is page 2's.
     lineEdit->setText(keyword);
     QApplication::processEvents();
-    QTRY_VERIFY_WITH_TIMEOUT(view->searchModel() != nullptr &&
-                                 view->searchModel()->rowCount(QModelIndex()) == knownTotal,
+    QTRY_VERIFY_WITH_TIMEOUT(searchCount(view) == knownTotal,
                              5000);
-    QTRY_VERIFY_WITH_TIMEOUT(view->currentSearchResultIndex() >= 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(searchIndex(view) >= 0, 5000);
     QCOMPARE(currentSeedPage(view), 2);
     QCOMPARE(doc->currentPage(), 2);
 
@@ -1294,19 +1279,19 @@ void TestUatSearchAndMarkup::uat_vwr_063_escapeClosesSearch() {
     QVERIFY(lineEdit);
     lineEdit->setText(keyword);
 
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view);
-    QTRY_VERIFY_WITH_TIMEOUT(view->currentSearchResultIndex() >= 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(searchIndex(view) >= 0, 5000);
 
     sendKey(bar, Qt::Key_Escape);
     QApplication::processEvents();
 
-    QCOMPARE(view->currentSearchResultIndex(), -1);
+    QCOMPARE(searchIndex(view), -1);
 }
 
 // UAT-VWR-064 — Each search hit shows up in the AnnotationOverlay's
 // search-highlight pass (the yellow "highlighter marker" siblings,
-// separate from QPdfView's own current-match painting). The overlay
+// separate from PageView's own current-match painting). The overlay
 // holds at least one rect per match while the query is active; clearing
 // the query drops every rect back to zero.
 void TestUatSearchAndMarkup::uat_vwr_064_searchHighlightsFillOverlay() {
@@ -1382,7 +1367,7 @@ void TestUatSearchAndMarkup::uat_vwr_065_searchWithNoMatches() {
     QVERIFY(lineEdit);
     lineEdit->setText(QStringLiteral("zzzz_no_such_word_zzzz"));
 
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view);
 
     // Give the async search a beat to run, then confirm it turned up
@@ -1390,9 +1375,8 @@ void TestUatSearchAndMarkup::uat_vwr_065_searchWithNoMatches() {
     // QTRY_VERIFY with a shorter budget — we want to observe the
     // steady state, not wait for something to happen.
     QTest::qWait(500);
-    QVERIFY(view->searchModel() != nullptr);
-    QCOMPARE(view->searchModel()->rowCount(QModelIndex()), 0);
-    QCOMPARE(view->currentSearchResultIndex(), -1);
+    QCOMPARE(searchCount(view), 0);
+    QCOMPARE(searchIndex(view), -1);
 
     // Find Next / Previous against zero matches must stay -1 (not -1
     // accidentally wrapped modulo zero, which would crash or go to an
@@ -1401,10 +1385,10 @@ void TestUatSearchAndMarkup::uat_vwr_065_searchWithNoMatches() {
     QVERIFY(bar);
     emit bar->findNextRequested();
     QApplication::processEvents();
-    QCOMPARE(view->currentSearchResultIndex(), -1);
+    QCOMPARE(searchIndex(view), -1);
     emit bar->findPreviousRequested();
     QApplication::processEvents();
-    QCOMPARE(view->currentSearchResultIndex(), -1);
+    QCOMPARE(searchIndex(view), -1);
 }
 
 // UAT-VWR-066 — Cmd-F opens the sidebar in Search Results mode and
@@ -3639,7 +3623,7 @@ void TestUatSearchAndMarkup::uat_ann_145_selectDragWorksOnInvisibleOcrLayerPdf()
     QVERIFY(overlay);
     overlay->setActiveTool(AnnotationTool::Select);
 
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view);
 
     // The store must already carry the invisible text — the adapter
@@ -3659,9 +3643,7 @@ void TestUatSearchAndMarkup::uat_ann_145_selectDragWorksOnInvisibleOcrLayerPdf()
     const QRectF docBounds = blocks.front().polygon.boundingRect();
     QVERIFY(!docBounds.isEmpty());
 
-    const QPointF origin = singlePageOriginInView(view, QSizeF(612, 792));
-    const double z = view->zoomFactor();
-    auto toView = [&](QPointF docPt) { return origin + QPointF(docPt.x() * z, docPt.y() * z); };
+    auto toView = [&](QPointF docPt) { return view->mapFromPage(0, docPt); };
     const QPoint startView = toView(docBounds.topLeft() + QPointF(1, 1)).toPoint();
     const QPoint endView = toView(docBounds.bottomRight() - QPointF(1, 1)).toPoint();
 

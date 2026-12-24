@@ -16,9 +16,8 @@
 #include <QLabel>
 #include <QObject>
 #include <QPainter>
-#include <QPdfDocument>
-#include <QPdfSelection>
-#include <QPdfView>
+#include "pdf/PdfiumDocument.h"
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QResizeEvent>
 #include <QScrollArea>
@@ -901,20 +900,20 @@ void TestAdapters::pdfDocumentInvisibleRenderModeTextIsIngestedAndSelectable() {
     // getSelection()-based path (Select-tool route). A tight rect around
     // the ingested block's own bounds — the same shape PdfAdapter's
     // setTextSelectionTextProvider drag lambda drives in production —
-    // must resolve to non-empty, matching text. Loads its own QPdfDocument
-    // (PdfDocument doesn't expose the underlying Qt object) — cheap for a
-    // one-page fixture and keeps this a black-box check of the same Qt API
-    // AnnotationOverlay's provider calls.
+    // must resolve to non-empty, matching text. Opens its own engine
+    // document (PdfDocument doesn't expose its own) — cheap for a one-page
+    // fixture and a check of the same engine call AnnotationOverlay's
+    // provider makes.
     const QRect region = blocks.front().polygon.boundingRect();
     QVERIFY(!region.isEmpty());
-    QPdfDocument qdoc;
-    QCOMPARE(qdoc.load(path), QPdfDocument::Error::None);
-    const QPdfSelection sel =
-        qdoc.getSelection(0, QPointF(region.topLeft()) + QPointF(1, 1),
-                          QPointF(region.bottomRight()) - QPointF(1, 1));
-    QVERIFY2(sel.isValid(), "getSelection() must succeed over an invisible (3 Tr) text run");
-    QVERIFY2(sel.text().contains(QStringLiteral("InvisibleTrThreeKeyword")),
-             qPrintable(QStringLiteral("getSelection() missed the word, got: ") + sel.text()));
+    const auto qdoc = PdfiumDocument::open(path, QString(), nullptr);
+    QVERIFY(qdoc);
+    const PdfiumDocument::TextSpan sel =
+        qdoc->selection(0, QPointF(region.topLeft()) + QPointF(1, 1),
+                        QPointF(region.bottomRight()) - QPointF(1, 1));
+    QVERIFY2(sel.valid, "selection() must succeed over an invisible (3 Tr) text run");
+    QVERIFY2(sel.text.contains(QStringLiteral("InvisibleTrThreeKeyword")),
+             qPrintable(QStringLiteral("selection() missed the word, got: ") + sel.text));
 }
 
 void TestAdapters::printSupportReflectsValidity() {
@@ -1675,17 +1674,11 @@ void TestAdapters::pdfViewReflowsOnResizeInFitInView() {
 
     std::unique_ptr<QWidget> view(doc.createView(nullptr));
     QVERIFY(view != nullptr);
-    // createView returns a QStackedWidget hosting the QPdfView
-    // (Single/Continuous) and the custom TwoPageView, so reach the QPdfView by
-    // search rather than by casting the returned widget.
-    auto *pdfView = view->findChild<QPdfView *>();
-    QVERIFY2(pdfView != nullptr, "expected createView to host a QPdfView");
+    auto *pdfView = qobject_cast<PageView *>(view.get());
+    QVERIFY2(pdfView != nullptr, "expected createView to return the PageView");
 
-    // Empirical check of QPdfView's behaviour in FitInView mode. As
-    // of Qt 6.11, QPdfView::zoomFactor() always returns the
-    // user-supplied factor (default 1.0) even when zoomMode is a
-    // fit mode — the rendered scale is computed internally per paint
-    // and not exposed. So we observe the vertical scroll range:
+    // FitInView must re-fit on every resize. Observe the vertical scroll
+    // range:
     // - If FitInView reflows on resize, the page always fits the
     //   viewport and the scrollbar range is small / unchanged with
     //   the viewport area.
@@ -1696,14 +1689,10 @@ void TestAdapters::pdfViewReflowsOnResizeInFitInView() {
     // We force SinglePage so there's exactly one page to fit; the
     // default Continuous mode adds inter-page spacing and an
     // inherent extra scroll length unrelated to the fit math.
-    pdfView->setPageMode(QPdfView::PageMode::SinglePage);
-    // Show/resize through the wrapping QStackedWidget so its stacked layout
-    // sizes the hosted QPdfView to the viewport (a direct child resize would be
-    // overridden by that layout). The QPdfView is the stack's current widget in
-    // SinglePage/Continuous, so it fills the stack.
+    pdfView->setPageMode(PageView::PageMode::SinglePage);
     view->show();
     view->resize(800, 600);
-    pdfView->setZoomMode(QPdfView::ZoomMode::FitInView);
+    pdfView->setZoomMode(PageView::ZoomMode::FitInView);
     QCoreApplication::processEvents();
     QTest::qWait(50);
     const int largeRange =
@@ -1756,12 +1745,8 @@ void TestAdapters::pdfDownArrowStepsPageImmediatelyInFitMode() {
     doc.setViewMode(ViewMode::SinglePage);
 
     std::unique_ptr<QWidget> view(doc.createView(nullptr));
-    // createView returns a QStackedWidget wrapping the QPdfView and the
-    // TwoPageView; find the QPdfView within it.
-    auto *pdfView = view->findChild<QPdfView *>();
+    auto *pdfView = qobject_cast<PageView *>(view.get());
     QVERIFY(pdfView != nullptr);
-    // Show/resize through the wrapping QStackedWidget so its stacked layout
-    // sizes the hosted QPdfView (its current widget in SinglePage) to 800x600.
     view->show();
     view->resize(800, 600);
     QCoreApplication::processEvents();
@@ -2473,7 +2458,7 @@ void TestAdapters::pdfDocumentPageChangeNotifierFiresOnPageChange() {
     PageChangeNotifier *notifier = doc.pageChangeNotifier();
     QVERIFY2(notifier, "PdfDocument must expose a PageChangeNotifier");
 
-    // A view is required: the notifier is driven by the QPdfView navigator.
+    // A view is required: the notifier is driven by the PageView.
     std::unique_ptr<QWidget> view(doc.createView(nullptr));
     QVERIFY(view);
 

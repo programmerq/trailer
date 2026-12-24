@@ -36,7 +36,7 @@ namespace trailer {
 //
 // Documents with text layers (PDFs) can still install this layer; the
 // store is populated either by an explicit Recognize Text run or by
-// future OCR-against-vector-text passes. For now QPdfView's native
+// future OCR-against-vector-text passes. For now PageView's native
 // selection is unaffected — we only paint on top of the viewport for
 // pages that have OCR results.
 class SelectableTextLayer : public QWidget {

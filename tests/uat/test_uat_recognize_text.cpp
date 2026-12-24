@@ -410,7 +410,7 @@ void TestUatRecognizeText::uat_ocr_050_recognizeTextLayerIsOverlayChildOfView() 
     QVERIFY(mw);
     auto *layer = mw->findChild<SelectableTextLayer *>();
     QVERIFY2(layer, "SelectableTextLayer should attach to the image's view widget");
-    // The layer's parent is a viewport widget (QLabel / QPdfView
+    // The layer's parent is a viewport widget (QLabel / PageView
     // viewport). We don't assert the exact type — just that it has
     // one, so it lives inside the document view.
     QVERIFY(layer->parentWidget() != nullptr);

@@ -27,8 +27,8 @@
 #include <QScreen>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfDocument>
-#include <QPdfView>
+#include "pdf/PdfiumDocument.h"
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QPixmap>
 #include <QSignalSpy>
@@ -141,7 +141,7 @@ class TestUatThumbnailSidebar : public QObject {
     // Drive one sidebar width: resize the dock, settle the debounce, capture
     // evidence, and assert the per-row height oracle + a paper-width scan.
     void checkAtWidth(MainWindow *mw, Sidebar *sidebar, QListView *view,
-                      QPdfDocument *qpdf, int dockWidth, int portraitIndex,
+                      PdfiumDocument *qpdf, int dockWidth, int portraitIndex,
                       int landscapeIndex);
 
     // Device-pixel width of the portrait row's cached DecorationRole pixmap
@@ -162,7 +162,7 @@ void TestUatThumbnailSidebar::init() {
 }
 
 void TestUatThumbnailSidebar::checkAtWidth(MainWindow *mw, Sidebar *sidebar,
-                                           QListView *view, QPdfDocument *qpdf,
+                                           QListView *view, PdfiumDocument *qpdf,
                                            int dockWidth, int portraitIndex,
                                            int landscapeIndex) {
     mw->resizeDocks({sidebar}, {dockWidth}, Qt::Horizontal);
@@ -188,8 +188,8 @@ void TestUatThumbnailSidebar::checkAtWidth(MainWindow *mw, Sidebar *sidebar,
 
     // Ground-truth aspect from the underlying QPdfDocument (independent of
     // the model's AspectRole, so the height oracle is not circular).
-    const QSizeF pPts = qpdf->pagePointSize(portraitIndex);
-    const QSizeF lPts = qpdf->pagePointSize(landscapeIndex);
+    const QSizeF pPts = qpdf->pageSize(portraitIndex);
+    const QSizeF lPts = qpdf->pageSize(landscapeIndex);
     QVERIFY(!pPts.isEmpty());
     QVERIFY(!lPts.isEmpty());
     const double pAspect = pPts.width() / pPts.height();
@@ -401,10 +401,10 @@ void TestUatThumbnailSidebar::uat_thumb_010_scaleToWidthAndAspectRows() {
     QVERIFY2(view, "Sidebar should host a QListView backed by ThumbnailModel");
     QCOMPARE(view->model()->rowCount(), 6);
 
-    auto *pdfView = mw->findChild<QPdfView *>();
+    auto *pdfView = mw->findChild<PageView *>();
     QVERIFY2(pdfView && pdfView->document(),
-             "MainWindow should host a QPdfView with a document");
-    QPdfDocument *qpdf = pdfView->document();
+             "MainWindow should host a PageView with a document");
+    PdfiumDocument *qpdf = pdfView->document().get();
 
     // Use a portrait row that is NOT the selection (page 0 is selected on
     // open) for the width scan, and a landscape row for the short-row check.

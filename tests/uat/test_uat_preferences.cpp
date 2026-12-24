@@ -30,7 +30,6 @@
 #include "settings/Settings.h"
 #include "ui/MainWindow.h"
 #include "ui/PreferencesDialog.h"
-#include "ui/TwoPageView.h"
 #include "UpdatePublicKey.h"
 #include "update/UpdateManager.h"
 #include "util/DocumentSurroundColor.h"
@@ -45,7 +44,7 @@
 #include <QPageSize>
 #include <QPainter>
 #include <QPalette>
-#include <QPdfView>
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -271,7 +270,7 @@ void TestUatPreferences::uat_pref_030_updatesTabReflectsManagerState() {
     QVERIFY(status->text().contains(QStringLiteral("offline")));
 }
 
-// UAT-XCT-005 — PdfDocument's QPdfView and TwoPageView both derive their
+// UAT-XCT-005 — every PDF tab's PageView derives its
 // document-surround colour from the ONE shared rule,
 // trailer::documentSurroundColor() (util/DocumentSurroundColor.h), instead
 // of two independently-hand-picked palette roles that can drift apart —
@@ -339,65 +338,52 @@ void TestUatPreferences::uat_xct_005_documentSurroundColourFollowsPaletteLive() 
     MainWindow *mw = currentMainWindow();
     QVERIFY(mw);
 
-    // findChildren (plural) for QPdfView — there are TWO open PDF tabs, and
+    // findChildren (plural) for PageView — there are TWO open PDF tabs, and
     // the multi-document loop in MainWindow::refreshThemedIcons() (every
     // open document in the window, not just the current tab) needs BOTH
     // exercised, not just the first one findChild would return.
-    const QList<QPdfView *> pdfViews = mw->findChildren<QPdfView *>();
+    const QList<PageView *> pdfViews = mw->findChildren<PageView *>();
     QVERIFY2(pdfViews.size() == 2,
-             qPrintable(QStringLiteral("expected 2 QPdfView instances (one per PDF tab), found %1")
+             qPrintable(QStringLiteral("expected 2 PageView instances (one per PDF tab), found %1")
                             .arg(pdfViews.size())));
     auto *scroll = mw->findChild<QScrollArea *>();
     QVERIFY2(scroll, "image scroll area not found — did ImageDocument::createView change?");
-    auto *twoPage = mw->findChild<TwoPageView *>();
-    QVERIFY2(twoPage, "TwoPageView not found — PdfDocument builds it eagerly alongside QPdfView");
 
-    // Every PDF-shaped surface — BOTH tabs' QPdfViews, and TwoPageView —
-    // must apply the SAME shared-rule output as the app's current palette,
-    // whatever it is: the "one source of truth, can't drift apart"
-    // invariant, tested by calling the real rule as the oracle rather than
-    // duplicating its logic by hand, and across every open tab rather than
-    // only the current one.
-    //
-    // QPdfView is checked via its palette PROPERTY directly — PdfDocument
-    // pins ::Dark to the rule's output via setPalette() (applyViewPalette),
-    // so the stored property IS the tested value, no paint needed.
-    //
-    // TwoPageView is checked by GRABBING its viewport and sampling a corner
-    // pixel instead — unlike QPdfView it pins nothing; paintEvent() calls
-    // documentSurroundColor() fresh against viewport()->palette() on every
-    // repaint (TwoPageView.cpp), so there is no stored property to read and
-    // the only faithful test is the actual painted output. (0, 0) sits
-    // inside kOuterMargin regardless of scroll position or whether a spread
-    // is loaded, so it is always canvas, never page content.
+    // Each PageView is checked by GRABBING its viewport and sampling a
+    // corner pixel: paintEvent() calls documentSurroundColor() fresh against
+    // the viewport's palette on every repaint, so the painted output is the
+    // only faithful test. (0, 0) sits inside the document margin whatever
+    // the scroll position, so it is always canvas, never page. Both tabs,
+    // hidden one included, must paint the shared rule's output for the app's
+    // current palette.
+    auto surroundOf = [](PageView *pv) -> QColor {
+        pv->viewport()->update();
+        QApplication::processEvents();
+        const QImage grabbed = pv->viewport()->grab().toImage();
+        return grabbed.isNull() ? QColor() : grabbed.pixelColor(0, 0);
+    };
     auto checkBothMatchSharedRule = [&]() {
         const QColor expected = documentSurroundColor(qApp->palette());
-        for (QPdfView *pv : pdfViews)
-            QCOMPARE(pv->palette().color(QPalette::Dark), expected);
-
-        twoPage->viewport()->update();
-        QApplication::processEvents();
-        const QImage grabbed = twoPage->viewport()->grab().toImage();
-        QVERIFY2(!grabbed.isNull(), "TwoPageView viewport grab failed");
         // .rgb(), not a bare QColor QCOMPARE — QColor::operator== also
         // compares the internal colour SPEC (Rgb / ExtendedRgb / ...), so a
         // pixel sampled from a QImage can print the identical hex as a
         // QPalette-derived QColor and still fail == on spec alone.
-        QCOMPARE(grabbed.pixelColor(0, 0).rgb(), expected.rgb());
+        for (PageView *pv : pdfViews)
+            QCOMPARE(surroundOf(pv).rgb(), expected.rgb());
     };
 
     // --- Light theme: the REAL, un-doctored default palette. ---
     app->applyTheme(Theme::Light);
     QApplication::processEvents();
     checkBothMatchSharedRule();
-    const QColor pdfSurroundLight = pdfViews.first()->palette().color(QPalette::Dark);
+    const QColor pdfSurroundLight = surroundOf(pdfViews.first());
     // The fix must NOT touch the already-correct light-mode appearance:
     // the canvas stays darker than a white page (Dark genuinely IS darker
     // than Base in Trailer's stock light palette), never matching Base
     // outright the way an unconditional-::Base fix would have.
     QVERIFY2(pdfSurroundLight.lightness() <
                  scroll->palette().color(QPalette::Base).lightness(),
-             "light-mode PDF/TwoPage canvas must stay darker than a white "
+             "light-mode PDF canvas must stay darker than a white "
              "page (the pre-existing, un-complained-about appearance) — "
              "not collapse to the same white as the page itself");
 
@@ -411,11 +397,11 @@ void TestUatPreferences::uat_xct_005_documentSurroundColourFollowsPaletteLive() 
     app->applyTheme(Theme::Dark);
     QApplication::processEvents();
     checkBothMatchSharedRule();
-    const QColor pdfSurroundDark = pdfViews.first()->palette().color(QPalette::Dark);
+    const QColor pdfSurroundDark = surroundOf(pdfViews.first());
     // The self-heal, made explicit: with ::Dark inverted, the PDF surround
     // now matches the image viewer's ::Base EXACTLY — "make the PDF
     // surround match the image one," precisely in the case it was wrong.
-    QCOMPARE(pdfSurroundDark, scroll->palette().color(QPalette::Base));
+    QCOMPARE(pdfSurroundDark.rgb(), scroll->palette().color(QPalette::Base).rgb());
 
     // Prove this is a LIVE re-derivation on the SAME already-open document,
     // not a construction-time value.

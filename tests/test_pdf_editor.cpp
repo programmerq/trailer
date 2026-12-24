@@ -16,8 +16,7 @@
 #include <QPageSize>
 #include <QPainter>
 #include <QDir>
-#include <QPdfDocument>
-#include <QPdfSelection>
+#include "pdf/PdfiumDocument.h"
 #include <QPdfWriter>
 #include <QRectF>
 #include <QTemporaryDir>
@@ -855,7 +854,7 @@ void TestPdfEditor::movePageCommandIsReversible() {
 
     // Page-order fingerprint via extracted text. writeSamplePdf
     // stamps "Page N" centered on each page, so the per-position
-    // text after a save + QPdfDocument reload is a stable
+    // text after a save + engine reopen is a stable
     // identifier that survives qpdf's object-number reshuffling on
     // removePage/addPage. (Object IDs change across move; the
     // *content* doesn't — and content is what undo/redo has to
@@ -866,12 +865,12 @@ void TestPdfEditor::movePageCommandIsReversible() {
             return {};
         if (!editor.save(tmp.path()))
             return {};
-        QPdfDocument doc;
-        if (doc.load(tmp.path()) != QPdfDocument::Error::None)
+        const auto doc = PdfiumDocument::open(tmp.path(), QString(), nullptr);
+        if (!doc)
             return {};
         QStringList texts;
-        for (int i = 0; i < doc.pageCount(); ++i) {
-            texts << doc.getAllText(i).text().simplified();
+        for (int i = 0; i < doc->pageCount(); ++i) {
+            texts << doc->pageText(i).simplified();
         }
         return texts;
     };

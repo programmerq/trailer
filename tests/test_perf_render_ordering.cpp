@@ -10,12 +10,8 @@
 // elapsed time. pdfium's read pattern for a given file is deterministic,
 // so the result does not depend on the runner's speed.
 //
-// Seam: QPdfDocument::load(QIODevice*) is the injectable IO boundary of
-// the exact render engine PdfDocument wraps. The production PdfDocument
-// ctor currently calls the *path* overload (QPdfDocument::load(QString)),
-// which opens its own QFile internally and exposes no seam; this test
-// therefore pins the progressive-read property of the underlying engine
-// that any future streamed-open wiring in PdfDocument would rely on.
+// Seam: PdfiumDocument::open takes a QIODevice, the IO boundary every PDF
+// read in Trailer goes through (the engine reads blocks on demand).
 
 #include "perf_iodevice.h"
 
@@ -24,7 +20,9 @@
 #include <QByteArray>
 #include <QFile>
 #include <QImage>
-#include <QPdfDocument>
+#include "pdf/PdfiumDocument.h"
+
+#include <memory>
 #include <QtTest/QtTest>
 
 using namespace trailer;
@@ -68,24 +66,19 @@ void TestPerfRenderOrdering::firstPageRendersBeforeWholeFileConsumed() {
     const QByteArray bytes = f.readAll();
     QVERIFY(!bytes.isEmpty());
 
-    auto *device = new InstrumentedIODevice(bytes);
+    auto owned = std::make_unique<InstrumentedIODevice>(bytes);
+    InstrumentedIODevice *device = owned.get();
     QVERIFY(device->open(QIODevice::ReadOnly));
 
-    QPdfDocument doc;
-    doc.load(device);
-    // load(QIODevice*) resolves synchronously for a seekable device, but
-    // pump the loop briefly in case the status transition is queued.
-    for (int i = 0; i < 100 && doc.status() != QPdfDocument::Status::Ready; ++i) {
-        QCoreApplication::processEvents();
-    }
-    QCOMPARE(doc.status(), QPdfDocument::Status::Ready);
-    QCOMPARE(doc.pageCount(), 20);
+    const auto doc = PdfiumDocument::open(QString(), QString(), nullptr, std::move(owned));
+    QVERIFY(doc);
+    QCOMPARE(doc->pageCount(), 20);
 
     // Render only page 0. We never ask for the other pages, so the only
     // bytes the device serves are those pdfium needs for the trailer,
     // the xref, page 0, and its shared resources — NOT the content
     // streams of pages 1..19.
-    const QImage page0 = doc.render(0, QSize(612, 792));
+    const QImage page0 = doc->render(0, QSize(612, 792));
     QVERIFY2(!page0.isNull(), "page 0 must render");
 
     const qint64 consumed = device->uniqueBytesRead();

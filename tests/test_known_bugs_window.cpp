@@ -31,9 +31,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
-#include <QPdfDocument>
-#include <QPdfSelection>
-#include <QPdfView>
+#include "pdf/PdfiumDocument.h"
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QPointer>
 #include <QProgressDialog>
@@ -63,10 +62,6 @@ const QString kDirtyMarker = QString::fromUtf8("\xE2\x80\xA2"); // "•" title p
 
 Application *theApp() {
     return qobject_cast<Application *>(qApp);
-}
-
-bool logicalDpiIs72() {
-    return qFuzzyCompare(QGuiApplication::primaryScreen()->logicalDotsPerInch(), 72.0);
 }
 
 QAction *actionNamed(QWidget *w, const QString &objectName) {
@@ -107,9 +102,9 @@ IDocument *currentDocument(MainWindow *mw) {
     return dv ? dv->currentDocument() : nullptr;
 }
 
-QPdfView *pdfView(MainWindow *mw) {
+PageView *pdfView(MainWindow *mw) {
     DocumentView *dv = documentView(mw);
-    return dv && dv->currentWidget() ? dv->currentWidget()->findChild<QPdfView *>() : nullptr;
+    return dv ? qobject_cast<PageView *>(dv->currentWidget()) : nullptr;
 }
 
 QPoint documentViewPos(MainWindow *mw) {
@@ -501,13 +496,13 @@ bool writeImage(const QString &path, const QColor &colour, const char *format = 
     return img.save(path, format, 95);
 }
 
-// The "INVOICE" glyph bounds in page points, as QPdfDocument reports them.
+// The "INVOICE" glyph bounds in page points, as the PDF engine reports them.
 QRectF invoiceBounds(const QString &path) {
-    QPdfDocument pdf;
-    if (pdf.load(path) != QPdfDocument::Error::None)
+    const auto pdf = PdfiumDocument::open(path, QString(), nullptr);
+    if (!pdf)
         return {};
-    const QPdfSelection sel = pdf.getSelectionAtIndex(0, 0, 7);
-    return sel.text() == QLatin1String("INVOICE") ? sel.boundingRectangle() : QRectF();
+    const PdfiumDocument::TextSpan sel = pdf->textAt(0, 0, 7);
+    return sel.text == QLatin1String("INVOICE") ? sel.bounds : QRectF();
 }
 
 // Leaves the default Fit Page zoom, or switches to the zoom the row names.
@@ -670,7 +665,7 @@ void KnownBugsWindow::dragAcrossWordCopiesThatWord() {
     const QString path = writeInvoicePdf(fixture(QStringLiteral(".pdf")));
     MainWindow *mw = openWindow({path});
     QVERIFY(mw);
-    QPdfView *view = pdfView(mw);
+    PageView *view = pdfView(mw);
     QVERIFY(view);
     QVERIFY(applyZoomRow(mw, zoom));
 
@@ -681,10 +676,6 @@ void KnownBugsWindow::dragAcrossWordCopiesThatWord() {
     dragOn(view->viewport(), QPoint(word.left() + 2, y), QPoint(word.right() - 2, y));
     QTest::keySequence(mw->windowHandle(), QKeySequence::Copy);
 
-    QEXPECT_FAIL("fitPage", "todo/2026-10-15-marks-land-off-target: Fit Page maps the drag to the wrong text", Abort);
-    QEXPECT_FAIL("fitWidth", "todo/2026-10-15-marks-land-off-target: Fit Width maps the drag to the wrong text", Abort);
-    if (!logicalDpiIs72())
-        QEXPECT_FAIL("actualSize", "todo/2026-10-15-marks-land-off-target: at 96 DPI the drag misses the screen scale", Abort);
     QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("INVOICE"));
 }
 
@@ -700,7 +691,7 @@ void KnownBugsWindow::rectangleAroundWordIsSavedAroundIt() {
     QVERIFY(!wordPt.isEmpty());
     MainWindow *mw = openWindow({path});
     QVERIFY(mw);
-    QPdfView *view = pdfView(mw);
+    PageView *view = pdfView(mw);
     IDocument *doc = currentDocument(mw);
     QVERIFY(view && doc);
     QVERIFY(applyZoomRow(mw, zoom));
@@ -739,10 +730,6 @@ void KnownBugsWindow::rectangleAroundWordIsSavedAroundIt() {
                       box.right() <= wordPt.right() + reach &&
                       box.bottom() <= wordPt.bottom() + reach;
 
-    QEXPECT_FAIL("fitPage", "todo/2026-10-15-marks-land-off-target: Fit Page stores the mark at the wrong place", Abort);
-    QEXPECT_FAIL("fitWidth", "todo/2026-10-15-marks-land-off-target: Fit Width stores the mark at the wrong place", Abort);
-    if (!logicalDpiIs72())
-        QEXPECT_FAIL("actualSize", "todo/2026-10-15-marks-land-off-target: at 96 DPI the mark misses the screen scale", Abort);
     QVERIFY2(encloses && hugs,
              qPrintable(QStringLiteral("saved box %1 pt; it must contain the word %2 pt and stay "
                                        "within %3 pt of it")
@@ -1066,7 +1053,7 @@ void KnownBugsWindow::undoToSavedStateClearsDirtyMarker() {
         rectangle->trigger();
         settle();
         QWidget *surface = documentView(mw)->currentWidget();
-        if (QPdfView *view = pdfView(mw))
+        if (PageView *view = pdfView(mw))
             surface = view->viewport();
         const QPoint c = surface->rect().center();
         dragOn(surface, c - QPoint(40, 30), c + QPoint(40, 30));
@@ -1125,7 +1112,7 @@ void KnownBugsWindow::readingPositionSurvivesSaveAndUndo() {
     MainWindow *mw = openWindow({path});
     QVERIFY(mw);
     IDocument *doc = currentDocument(mw);
-    QPdfView *view = pdfView(mw);
+    PageView *view = pdfView(mw);
     QVERIFY(doc && view);
     QTRY_VERIFY(doc->zoomMode() == ZoomMode::FitInView);
     QAction *next = actionNamed(mw, QStringLiteral("action.view.nextPage"));

@@ -81,6 +81,8 @@ ORT_LIB_PATH="$QT_PREFIX/lib"
 if [[ -n "$ORT_PREFIX" ]]; then
     ORT_LIB_PATH="${ORT_LIB_PATH}:${ORT_PREFIX}/lib"
 fi
+# PDFium's shared library sits in the build tree (cmake/Pdfium.cmake).
+ORT_LIB_PATH="${ORT_LIB_PATH}:$(cat "$BUILD_DIR/pdfium-library-dir.txt")"
 bash "$SRC/scripts/bundle-qt-runtime.sh" "$STAGING" "$QT_PREFIX" "$ORT_LIB_PATH"
 
 echo "==> Copying license/copyright alongside the binary (Debian Policy §12.5)"

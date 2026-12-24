@@ -2,9 +2,10 @@
 
 Priority: P0. Tags: `save`, `data-loss`.
 
-- Done when: with a 3-page AES-256 PDF opened with its user password, Rotate keeps
-  pageCount 3 and the document dirty; Save returns true; reopening with the password shows the
-  rotation; the recovery snapshot succeeds; redaction works.
+- Done when: with a 3-page AES-256 PDF opened with its user password, the recovery snapshot
+  succeeds, opens with the password and holds the mark; redaction works. (Rotate keeping
+  pageCount 3 and the document dirty, Save returning true, and reopening with the rotation
+  shown pass since the PDFium view reloads with the password.)
 - Test: `test_known_bugs_pdf_files` (this entry). Not checked: redaction; that the recovery snapshot
   opens with the password and holds the mark (the test checks only that it is written and not
   empty).

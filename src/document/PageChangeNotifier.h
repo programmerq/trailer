@@ -10,9 +10,9 @@ namespace trailer {
 // into QWidget-adjacent code), so instead of promoting the whole interface to
 // QObject we route the one signal a caller needs through this shim.
 //
-// PdfDocument owns one and fires it from the QPdfPageNavigator::currentPageChanged
-// path (keyboard paging, thumbnail jumps, and continuous-scroll page crossings
-// all funnel through the navigator). Consumers — the Sidebar page-sync and the
+// PdfDocument owns one and fires it from PageView::currentPageChanged
+// (keyboard paging, thumbnail jumps, and continuous-scroll page crossings
+// all funnel through it). Consumers — the Sidebar page-sync and the
 // MainWindow auto-OCR / missing-model hint re-derivation — connect to it instead
 // of polling currentPage() on a timer.
 //

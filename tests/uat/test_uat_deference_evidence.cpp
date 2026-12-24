@@ -3,7 +3,7 @@
 // (item 2), and the textless Sidebar/Inspector title bars (item 3).
 //
 // This file deliberately calls ONLY stable, pre-existing public API
-// (Application::openFiles/applyTheme, MainWindow, QPdfView, QScrollArea,
+// (Application::openFiles/applyTheme, MainWindow, PageView, QScrollArea,
 // QDockWidget) — no symbol introduced by this PR (documentSurroundColor(),
 // IDocument::refreshViewPalette(), buildTextlessDockTitleBar()) — so this
 // SAME file can be built and run unmodified against the tree BEFORE and
@@ -25,7 +25,7 @@
 #include <QImage>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfView>
+#include "ui/PageView.h"
 #include <QPen>
 #include <QScrollArea>
 #include <QPdfWriter>
@@ -133,12 +133,12 @@ void TestUatDeferenceEvidence::uat_evidence_pdfSurroundLightAndDark() {
     mw->show();
     QApplication::processEvents();
 
-    auto *pdfView = mw->findChild<QPdfView *>();
+    auto *pdfView = mw->findChild<PageView *>();
     QVERIFY(pdfView);
     // Zoom out well below fit-width so the page is clearly smaller than the
     // viewport on every edge — the surround must be visible for this shot
     // to mean anything.
-    pdfView->setZoomMode(QPdfView::ZoomMode::Custom);
+    pdfView->setZoomMode(PageView::ZoomMode::Custom);
     pdfView->setZoomFactor(0.35);
     QApplication::processEvents();
 
@@ -209,7 +209,7 @@ void TestUatDeferenceEvidence::uat_evidence_recoverySnapshotStatusBar() {
     mw->resize(1000, 700);
     mw->show();
 
-    auto *pdfView = mw->findChild<QPdfView *>();
+    auto *pdfView = mw->findChild<PageView *>();
     QVERIFY(pdfView);
 
     // Dirty the doc via the real Rotate Left action so the title-bar dirty

@@ -23,8 +23,7 @@
 #include <QPageLayout>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfDocument>
-#include <QPdfDocumentRenderOptions>
+#include "pdf/PdfiumDocument.h"
 #include <QPdfWriter>
 #include <QPrintDialog>
 #include <QPrinter>
@@ -89,27 +88,21 @@ int countPixels(const QImage &image, bool (*pred)(QRgb), QRect region = {}, QRec
 
 // Page `page` of `path` rendered at 1 px per point of the displayed page, on white.
 QImage renderPage(const QString &path, int page = 0, bool withAnnotations = false) {
-    QPdfDocument pdf;
-    if (pdf.load(path) != QPdfDocument::Error::None || page >= pdf.pageCount())
+    const auto pdf = PdfiumDocument::open(path, QString(), nullptr);
+    if (!pdf || page >= pdf->pageCount())
         return {};
-    QPdfDocumentRenderOptions options;
-    if (withAnnotations)
-        options.setRenderFlags(QPdfDocumentRenderOptions::RenderFlag::Annotations);
-    const QImage raw = pdf.render(page, pdf.pagePointSize(page).toSize(), options);
-    QImage out(raw.size(), QImage::Format_ARGB32);
-    out.fill(Qt::white);
-    QPainter painter(&out);
-    painter.drawImage(0, 0, raw);
-    painter.end();
-    return out;
+    return pdf
+        ->render(page, pdf->pageSize(page).toSize(), {},
+                 withAnnotations ? PdfiumDocument::Annotations : PdfiumDocument::NoFlags)
+        .convertToFormat(QImage::Format_ARGB32);
 }
 
 // The text pdfium extracts from page `page` of `path`, without whitespace.
 QString pageText(const QString &path, int page = 0) {
-    QPdfDocument pdf;
-    if (pdf.load(path) != QPdfDocument::Error::None || page >= pdf.pageCount())
+    const auto pdf = PdfiumDocument::open(path, QString(), nullptr);
+    if (!pdf || page >= pdf->pageCount())
         return QStringLiteral("(no such page)");
-    return pdf.getAllText(page).text().remove(QRegularExpression(QStringLiteral("\\s")));
+    return pdf->pageText(page).remove(QRegularExpression(QStringLiteral("\\s")));
 }
 
 // Whether `text` holds `word` read either way: on a page turned 180°, pdfium
@@ -471,9 +464,7 @@ void TestKnownBugsPdfFiles::encryptedPdfKeepsPagesAfterPageOperation() {
     QCOMPARE(doc->pageCount(), 3);
 
     doc->rotatePage(0, 90);
-    QEXPECT_FAIL("", "todo/2026-10-15-encrypted-pdf-blank-after-edit: the view reloads the edited copy without the password", Continue);
     QCOMPARE(doc->pageCount(), 3);
-    QEXPECT_FAIL("", "todo/2026-10-15-encrypted-pdf-blank-after-edit: the failed reload leaves the document marked clean", Abort);
     QVERIFY(doc->isDirty());
 }
 
@@ -493,7 +484,6 @@ void TestKnownBugsPdfFiles::encryptedPdfSavesPageOperation() {
         QCOMPARE(doc->pageCount(), 3);
         doc->rotatePage(0, 90);
         const bool saved = doc->save();
-        QEXPECT_FAIL("", "todo/2026-10-15-encrypted-pdf-blank-after-edit: Save reloads the saved file without the password", Continue);
         QVERIFY(saved);
     }
 
