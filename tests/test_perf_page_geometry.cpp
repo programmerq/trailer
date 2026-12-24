@@ -76,11 +76,15 @@ ViewCounts countView(const QString &path, PageView::PageMode mode) {
         return {-1, -1};
 
     PdfiumDocument::resetEngineCallCounts();
+    // Counts what the event's handler does, synchronously; rendering and its
+    // results are drained afterwards, outside the count, so the number doesn't
+    // depend on how fast the worker is.
     const auto measure = [&](const std::function<void()> &step) {
         PageView::resetRowVisits();
         step();
-        QCoreApplication::processEvents();
         out.maxRowVisitsPerEvent = std::max(out.maxRowVisitsPerEvent, PageView::rowVisits());
+        QTest::qWaitFor([&] { return !view.hasPendingRenders(); }, 10000);
+        QCoreApplication::processEvents();
     };
     QScrollBar *v = view.verticalScrollBar();
     for (int i = 0; i < 3; ++i)
