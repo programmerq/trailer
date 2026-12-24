@@ -510,7 +510,14 @@ jobs:
              "$QT_WIN_DIR"/plugins/platforms/qwindows.dll build-win/platforms/
           cp "$QT_WIN_DIR"/plugins/imageformats/*.dll build-win/imageformats/
           cd build-win
-          ctest -C Release --label-exclude 'uat|perf|known-bug|advisory' --output-on-failure
+          # WINEDEBUG=-all hides why a test died before printing anything (a
+          # missing DLL, an unhandled exception). On failure, run the failed
+          # tests once more with Wine's errors and exception traces on, so the
+          # log says what happened; the job still fails.
+          ctest -C Release --label-exclude 'uat|perf|known-bug|advisory' --output-on-failure || {
+            WINEDEBUG=err+all,+seh ctest -C Release --rerun-failed --output-on-failure || true
+            exit 1
+          }
 
   # Disabled 2026-07-09 to conserve Actions usage (Windows runners bill at
   # a 2x minute multiplier). NOTE (2026-08-05): that cost reason no longer
