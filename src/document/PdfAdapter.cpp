@@ -513,6 +513,12 @@ PdfDocument::~PdfDocument() {
     // Detach the view from the engine document so it stops rendering it.
     if (m_view)
         m_view->setDocument(nullptr);
+    // Close the engine document now: copies of it can outlive this object
+    // (the open future's result stays with its watcher until deleteLater
+    // runs, a render job may still hold it), and on Windows an open handle
+    // keeps the user's file from being renamed over or deleted.
+    if (m_doc)
+        m_doc->close();
     m_valid = false;
     m_doc.reset();
 }
