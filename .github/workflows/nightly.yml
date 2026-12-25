@@ -889,6 +889,22 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
 
+      - name: Launch smoke (bundled app opens a PDF)
+        # Gating: the app must start on a PDF and map libpdfium from inside
+        # its own bundle. The screenshot is informational.
+        run: scripts/macos-smoke.sh build-macos/Trailer.app
+        env:
+          MACOS_SMOKE_OUT: ${{ github.workspace }}/macos-smoke.png
+
+      - name: Upload launch screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-smoke-screenshot
+          path: macos-smoke.png
+          retention-days: 30
+          if-no-files-found: warn
+
       - name: Stage macOS artifact
         # scripts/build-macos.sh always names its DMG dist/trailer-macos-
         # arm64.dmg (no nightly-specific name). The other two lanes stage
