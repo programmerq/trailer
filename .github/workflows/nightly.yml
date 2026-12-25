@@ -747,8 +747,11 @@ jobs:
     # Skipped whenever nightly-date found no code change — see nightly-
     # linux's comment above.
     if: needs.nightly-date.outputs.skip != 'true'
-    runs-on: macos-14
-    # macos-14 is 3-core M1 / 7 GB, meaningfully slower than the M4 laptop
+    # macos-14 stopped being offered (2026-12-25: "The configuration
+    # 'macos-14-arm64-us-default' is not supported"); macos-15 is the same
+    # Apple-silicon runner class. The app still targets macOS 14.0.
+    runs-on: macos-15
+    # macos-14 was 3-core M1 / 7 GB, meaningfully slower than the M4 laptop
     # VM this lane used to run on, and this job does more than
     # release.yml's macos-build (which budgets 60 for build+bundle+package
     # alone): it adds a full unit pass AND a full `ctest -L uat` pass on top.
