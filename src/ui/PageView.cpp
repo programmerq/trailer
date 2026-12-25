@@ -10,6 +10,7 @@
 #include <QPointer>
 #include <QScrollBar>
 #include <QStyle>
+#include <QStyleOption>
 
 #include <algorithm>
 #include <cmath>
@@ -428,8 +429,22 @@ double PageView::fitZoom(bool page) const {
     const double dpiScale = (logicalDpiY() > 0 ? logicalDpiY() : 72) / 72.0;
     if (contentHeightPx(z * dpiScale) <= full.height() + kFitSlackPx)
         return z;
-    const int bar = style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, verticalScrollBar());
-    return fitZoomForArea(QSizeF(full.width() - bar, full.height()), page);
+    return fitZoomForArea(QSizeF(full.width() - verticalBarCost(), full.height()), page);
+}
+
+// The width a shown vertical scroll bar takes from the viewport, the way
+// QAbstractScrollArea lays it out: the bar's size hint, less what it overlaps
+// the viewport (all of it for macOS's transient bars), plus the spacing styles
+// that frame only the contents put between bar and viewport (macOS: 4 px).
+int PageView::verticalBarCost() const {
+    QScrollBar *bar = verticalScrollBar();
+    QStyleOption opt;
+    opt.initFrom(bar);
+    const int overlap = style()->pixelMetric(QStyle::PM_ScrollView_ScrollBarOverlap, &opt, bar);
+    int cost = bar->sizeHint().width() - overlap;
+    if (style()->styleHint(QStyle::SH_ScrollView_FrameOnlyAroundContents, nullptr, this))
+        cost += style()->pixelMetric(QStyle::PM_ScrollView_ScrollBarSpacing, nullptr, this);
+    return std::max(0, cost);
 }
 
 double PageView::fitWidthZoom() const {
@@ -472,8 +487,16 @@ void PageView::relayout(const Anchor &anchor) {
     const int ch = static_cast<int>(std::ceil(contentHeightPx(ppp) - kFitSlackPx));
     QScrollBar *v = verticalScrollBar();
     QScrollBar *h = horizontalScrollBar();
+    // Keep what was at the viewport's horizontal centre there (zoom about the
+    // centre, as Preview does); content seen for the first time starts centred.
+    const double centreFrac =
+        m_lastContentWidth > 0
+            ? (h->value() + std::min(vp.width(), m_lastContentWidth) / 2.0) / m_lastContentWidth
+            : 0.5;
+    m_lastContentWidth = cw;
     h->setRange(0, std::max(0, cw - vp.width()));
     h->setPageStep(vp.width());
+    h->setValue(static_cast<int>(std::lround(centreFrac * cw - vp.width() / 2.0)));
     v->setRange(0, std::max(0, ch - vp.height()));
     v->setPageStep(vp.height());
     if (anchor.page >= 0 && rowCount() > 0) {

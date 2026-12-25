@@ -1108,6 +1108,9 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: dist
+          # Only the lanes' packages: the macOS launch screenshot is a run
+          # artifact, not a release asset.
+          pattern: nightly-trailer-*
           merge-multiple: true
 
       - name: Rename artifacts for the release

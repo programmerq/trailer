@@ -155,6 +155,7 @@ class PageView : public QAbstractScrollArea {
     double contentHeightPx(double ppp) const;
     double fitZoomForArea(const QSizeF &area, bool page) const;
     double fitZoom(bool page) const;
+    int verticalBarCost() const;
     QPointF contentOffset() const; // viewport position of content (0,0)
     int rowAtContentY(double y) const;
     std::pair<int, int> visibleRows() const;
@@ -184,6 +185,9 @@ class PageView : public QAbstractScrollArea {
 
     int m_currentPage = 0;
     int m_pinnedScroll = -1; // scroll value goToPage left; -1 = not pinned
+    // Content width at the last relayout, so a relayout keeps the same point of
+    // the content at the viewport's horizontal centre; 0 = none yet.
+    int m_lastContentWidth = 0;
     bool m_relayingOut = false;
 
     // Render bookkeeping. m_generation changes whenever cached images stop
