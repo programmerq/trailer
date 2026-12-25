@@ -7,7 +7,7 @@
 #   - fires on a timer, unattended;
 #   - runs the FULL test suite (unit + UAT, `ctest -L uat`) PER OS, not once
 #     centrally — Linux native, Windows via the existing Wine cross-build
-#     workers, macOS on a GitHub-hosted Apple Silicon runner (macos-14);
+#     workers, macOS on a GitHub-hosted Apple Silicon runner (macos-15);
 #   - ships PARTIAL-SUCCESS releases: any OS lane that builds and passes its
 #     GATING checks gets its artifact published, even if the other two
 #     lanes are red. A lane's "Stage + upload" step is always its LAST step,
@@ -34,7 +34,7 @@
 #     release-publish.yml / release-autotag.yml are untouched by this file.
 #
 # macOS availability (CHANGED 2026-08-05): this lane runs on GitHub-hosted
-# `macos-14` (Apple Silicon), matching release.yml's macos-build. It used to
+# `macos-15` (Apple Silicon), matching release.yml's macos-build. It used to
 # run on `[self-hosted, macOS, ARM64]` — a single-instance VM on the owner's
 # LAPTOP — which meant an unattended, timer-fired pipeline's macOS result
 # depended on when a human happened to open a laptop lid. It could be
@@ -777,11 +777,11 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Add Homebrew to PATH
-        # KEPT after the move to macos-14, where it is a cheap no-op rather
+        # KEPT after the move to hosted macOS, where it is a cheap no-op rather
         # than a fix. It landed (PR #120) for the self-hosted VM, whose
         # actions-runner service process didn't inherit the interactive
         # shell's PATH, leaving brew/cmake/ninja invisible. A hosted
-        # macos-14 image already has /opt/homebrew/bin on PATH — this just
+        # hosted macOS image already has /opt/homebrew/bin on PATH — this just
         # guarantees the prefix is present and first, which keeps the `brew`
         # the next step shells out to unambiguous. One `echo`; not worth the
         # risk of removing.
@@ -809,7 +809,7 @@ jobs:
         # passes, but silently SKIPS, and macOS stops covering the
         # signer/verifier agreement.
         #
-        # Still required on macos-14: the hosted image may or may not carry
+        # Still required on hosted macOS: the hosted image may or may not carry
         # openssl@3 on any given refresh, and `brew install` is a fast no-op
         # when it is already there — so installing unconditionally is both
         # correct and cheap. (This is the check that reds the macOS nightly

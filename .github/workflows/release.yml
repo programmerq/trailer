@@ -478,12 +478,13 @@ jobs:
     needs: [precheck, uat, linux-build, windows-cross]
     if: needs.precheck.outputs.is-release-ready == 'true'
     name: macOS .app build (Apple Silicon)
-    # macos-14 is Apple Silicon. The artifact is arm64-only because
+    # macos-15 is Apple Silicon (macos-14 is no longer offered); the app
+    # still targets macOS 14.0. The artifact is arm64-only because
     # ONNX Runtime stopped shipping macOS x86_64 / universal2
     # prebuilts (only `onnxruntime-osx-arm64-X.Y.Z.tgz` exists), and
     # ORT is on trailer's link path for ML features. Intel-Mac users
     # can build from source via scripts/build-macos.sh on their host.
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
