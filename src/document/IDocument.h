@@ -48,7 +48,7 @@ enum class DocumentType {
 };
 
 // Zoom modes that the persistence layer can record and restore.
-// Mirrors QPdfView::ZoomMode (Custom / FitInView / FitToWidth) plus
+// Mirrors PageView::ZoomMode (Custom / FitInView / FitToWidth) plus
 // an Actual entry — the latter is `Custom` with factor 1.0, but
 // adapters that don't expose the factor (image at native size) still
 // have a meaningful state to round-trip.
@@ -73,11 +73,11 @@ class IDocument {
     // QEvent::PaletteChange cascade (from QStyleHints::setColorScheme)
     // already keeps it correct with zero extra work — see
     // ImageDocument's QScrollArea (QPalette::Base, ImageAdapter.cpp) and
-    // TwoPageView (same role, TwoPageView.cpp). The cascade skips any
+    // PageView (same role, PageView.cpp). The cascade skips any
     // *individual role* a widget explicitly set via setPalette(), though —
     // those stay pinned to whatever colour was current at the time. An
     // adapter that must pin a role because it wraps a third-party widget
-    // with no other seam to influence (PdfDocument's QPdfView canvas
+    // with no other seam to influence (PdfDocument's PageView canvas
     // surround, see src/util/DocumentSurroundColor.h) overrides this to
     // recompute and re-pin that role. Called by
     // MainWindow::refreshThemedIcons() for every open document in every
@@ -217,8 +217,8 @@ class IDocument {
     // Navigate to whatever the outline entry at `index` points to —
     // typically goToPage() with the destination page from the model.
     // Keeps the role-id lookup encapsulated inside the document so
-    // the Sidebar doesn't have to know about QPdfBookmarkModel's
-    // internal enum values.
+    // the Sidebar doesn't have to know the outline model's
+    // roles.
     virtual void goToOutlineEntry(const QModelIndex& /*index*/) {}
 
     virtual bool supportsEditing() const { return false; }
@@ -395,7 +395,7 @@ class IDocument {
     // skipped by the auto-OCR pump.
     virtual bool supportsSelectableText() const { return false; }
     // Render `pageIndex` to a raster suitable for OCR. PdfDocument
-    // does this through Qt PDF; ImageDocument returns its source
+    // does this through PDFium; ImageDocument returns its source
     // image directly (page 0 only). Returns a null image when the
     // document cannot satisfy the request. The default empty image
     // signals "this adapter does not support OCR submission" so the

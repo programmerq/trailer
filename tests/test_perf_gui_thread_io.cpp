@@ -6,11 +6,10 @@
 // not run on the GUI/main thread, so a large or slow file never performs its
 // open IO on the window's thread.
 //
-// ARCHITECTURE: the residual QPdfDocument::load — the last whole-file read
-// that used to run on the GUI thread at open — now runs on a worker thread
-// (PdfDocument::startDocOpen, kicked from the ctor). The worker constructs a
-// QPdfDocument (worker affinity), loads it there (its reads therefore run off
-// the GUI thread), then moveToThread()s it back for GUI-thread adoption. The
+// ARCHITECTURE: the engine open (PdfiumDocument::open: cross-reference
+// parse and page sizes) runs on a worker thread (PdfDocument::startDocOpen,
+// kicked from the ctor), which hands the engine document back for GUI-thread
+// adoption. The
 // earlier P0 startup-hang fix (#63) already moved the qpdf parse + all-pages
 // annotation sweep off-thread; this test guards the final piece.
 //
@@ -27,7 +26,6 @@
 #include <QByteArray>
 #include <QFile>
 #include <QImage>
-#include <QPdfDocument>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtTest/QtTest>
@@ -55,7 +53,7 @@ class TestPerfGuiThreadIo : public QObject {
 // thread lands on the GUI/calling thread — InstrumentedIODevice::readThreads()
 // contains no entry equal to the GUI thread after the open.
 //
-// Fail-first: against the pre-change code the QPdfDocument load ran inline in
+// Fail-first: against the pre-change code the engine open ran inline in
 // the PdfDocument ctor on the calling thread, so the injected device's reads
 // were served on the GUI thread and this loop's QVERIFY(t != guiThread) failed
 // on the first read. (Confirmed by temporarily forcing the load back onto the

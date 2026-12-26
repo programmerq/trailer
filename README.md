@@ -18,18 +18,15 @@ how to work on the code. Releases are tagged `vX.Y.Z`; see
 ## Requirements
 
 - CMake 3.24+
-- Qt 6.6+ with Core, Concurrent, Gui, Widgets, Network, Svg, Test, **Pdf**, **PdfWidgets** and
-  **PrintSupport**, plus DBus on Linux
+- Qt 6.6+ with Core, Concurrent, Gui, Widgets, Network, Svg, Test and **PrintSupport**, plus
+  DBus on Linux
+- PDFium (rendering and text). CMake downloads the SHA-256-pinned `bblanchon.PDFium` NuGet
+  package; point `-DTRAILER_PDFIUM_ROOT=<dir>` at an unpacked copy to skip the download.
 - [qpdf](https://qpdf.sourceforge.io/) 11+ (lossless PDF page editing)
 - ONNX Runtime 1.25 for the on-device ML features. CMake uses an installed copy (or
   `-DTRAILER_ORT_ROOT=<dir>`), and otherwise downloads Microsoft's checksum-pinned prebuilt.
   Microsoft publishes none for Intel Macs, and Trailer ships no Intel macOS build.
 - A C++20 compiler (MSVC 2022, GCC 11+, or Clang 14+)
-
-Qt PDF is not bundled in all distribution packages. If `find_package(Qt6
-COMPONENTS Pdf)` fails, install it via the Qt online installer (check the
-"Qt PDF" box) or via [`aqtinstall`](https://github.com/miurahr/aqtinstall)
-(`aqt install-qt <host> desktop <version> <arch> -m qtpdf`).
 
 ## Build
 
@@ -145,7 +142,7 @@ you run the test binaries directly.
 **Linux.** Ubuntu 24.04 packages Qt 6.4, older than the 6.6 floor. There, install Qt with the
 Qt online installer, with aqtinstall (what CI does) or from conda-forge (what
 [scripts/session-setup.sh](scripts/session-setup.sh) does for cloud agent sessions). A
-distribution's own Qt 6.6+ works if it includes Qt PDF. Install qpdf and pkg-config with
+distribution's own Qt 6.6+ works. Install qpdf and pkg-config with
 `sudo apt-get install pkg-config libqpdf-dev` or your distribution's equivalent.
 
 **Cross-compile Windows from Linux.** `scripts/build-windows.sh` builds a mingw-w64 toolchain

@@ -23,8 +23,8 @@ update the corresponding row here in the same commit.
 
 ### Qt 6
 
-- **Used for:** application framework (Widgets, GUI, Network, PDF,
-  PdfWidgets, PrintSupport, Test).
+- **Used for:** application framework (Widgets, GUI, Network, Svg,
+  Concurrent, PrintSupport, Test).
 - **License:** GNU Lesser General Public License, version 3.0 (LGPL-3.0);
   parts under GPL-3.0 with exception; commercial licenses also available
   from The Qt Company.
@@ -32,6 +32,22 @@ update the corresponding row here in the same commit.
 - **Notice:** Trailer dynamically links Qt. Redistributors must comply
   with LGPL-3.0 relinking obligations — typically satisfied by shipping
   the unmodified Qt shared libraries and a copy of the LGPL-3.0 text.
+
+### PDFium 162.0.8230
+
+- **Used for:** rendering PDF pages, text extraction, search and the
+  outline. Fetched as the prebuilt `bblanchon.PDFium.{Linux,macOS,Win32}`
+  NuGet package (SHA-256 pinned) at configure time by `cmake/Pdfium.cmake`.
+- **License:** BSD-3-Clause (© The PDFium Authors). The library has FreeType
+  (FreeType License), Little CMS (MIT), OpenJPEG (BSD-2-Clause), libpng,
+  zlib, libjpeg-turbo, Anti-Grain Geometry 2.3 and a public-domain bigint
+  library built in.
+- **Upstream:** <https://pdfium.googlesource.com/pdfium/>; binaries from
+  <https://github.com/bblanchon/pdfium-binaries> (MIT build scripts).
+- **Notice:** the shared library (`pdfium.dll` / `libpdfium.so` /
+  `libpdfium.dylib`) is redistributed next to the Trailer executable.
+  Include `licenses/third-party/pdfium-LICENSE.txt` in any binary
+  distribution.
 
 ### ONNX Runtime 1.25.0
 

@@ -80,6 +80,8 @@ LIB_SEARCH_PATH="$QT_PREFIX/lib"
 if [[ -n "$ORT_PREFIX" ]]; then
     LIB_SEARCH_PATH="${LIB_SEARCH_PATH}:${ORT_PREFIX}/lib"
 fi
+# PDFium's shared library sits in the build tree (cmake/Pdfium.cmake).
+LIB_SEARCH_PATH="${LIB_SEARCH_PATH}:$(cat "$BUILD_DIR/pdfium-library-dir.txt")"
 
 # The bundled binary carries an RPATH of /opt/trailer/lib. Fedora's
 # check-rpaths brp script treats non-standard absolute rpaths as build-fatal;

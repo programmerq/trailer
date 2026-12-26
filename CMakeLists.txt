@@ -233,7 +233,8 @@ set(CMAKE_AUTOUIC ON)
 
 include(CompilerWarnings)
 
-find_package(Qt6 6.6 REQUIRED COMPONENTS Core Concurrent Gui Widgets Network Svg Test Pdf PdfWidgets PrintSupport)
+find_package(Qt6 6.6 REQUIRED COMPONENTS Core Concurrent Gui Widgets Network Svg Test PrintSupport)
+include(Pdfium)
 include(OnnxRuntime)
 # Prefer a CMake package config (e.g. vcpkg on Windows).  Fall back to
 # pkg-config so that Linux/macOS system packages (libqpdf-dev, brew qpdf)
@@ -294,6 +295,8 @@ set(TRAILER_SOURCES
     src/document/OcrDiskCache.h
     src/document/PdfEditor.cpp
     src/document/PdfEditor.h
+    src/pdf/PdfiumDocument.cpp
+    src/pdf/PdfiumDocument.h
     src/document/SelectableTextStore.cpp
     src/document/SelectableTextStore.h
     src/document/SpreadLayout.cpp
@@ -382,10 +385,10 @@ set(TRAILER_SOURCES
     src/ui/SearchBar.h
     src/ui/SelectableTextLayer.cpp
     src/ui/SelectableTextLayer.h
+    src/ui/PageView.cpp
+    src/ui/PageView.h
     src/ui/Sidebar.cpp
     src/ui/Sidebar.h
-    src/ui/TwoPageView.cpp
-    src/ui/TwoPageView.h
     src/ui/SignatureCaptureDialog.cpp
     src/ui/SignatureCaptureDialog.h
     src/ui/SignaturePicker.cpp
@@ -574,8 +577,7 @@ target_link_libraries(trailer_core
         Qt6::Network
         Qt6::Svg
         Qt6::Widgets
-        Qt6::Pdf
-        Qt6::PdfWidgets
+        pdfium::pdfium
         Qt6::PrintSupport
         qpdf::libqpdf
         tomlplusplus::tomlplusplus
@@ -661,6 +663,7 @@ qt_add_executable(trailer
 target_link_libraries(trailer PRIVATE trailer_core)
 trailer_set_warnings(trailer)
 trailer_deploy_onnxruntime(trailer)
+trailer_deploy_pdfium(trailer)
 
 # Title-case the macOS .app + the executable inside it (Trailer.app /
 # Contents/MacOS/Trailer). Matches Mac convention — every other app in

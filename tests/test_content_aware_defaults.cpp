@@ -6,7 +6,7 @@
 // per-type / global default in place, and the exact threshold
 // boundaries. Keeping the decision in a pure function lets us verify
 // every combination here without standing up a MainWindow or wrangling
-// QPdfView's lazy layout — the wiring is covered separately by the
+// PageView's lazy layout — the wiring is covered separately by the
 // integration UAT slots (uat_pdf_080 / uat_frm_060).
 
 #include "ui/ContentAwareDefaults.h"

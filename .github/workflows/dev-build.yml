@@ -326,7 +326,7 @@ jobs:
     # current Xcode. See the `run_macos_verification` steps below.
     #
     # nightly.yml's macOS lane moved the OTHER way on the same date (to
-    # GitHub-hosted macos-14): an unattended, timer-fired nightly must not
+    # GitHub-hosted macos-15): an unattended, timer-fired nightly must not
     # depend on when a laptop lid opens. The split is the point — the
     # laptop keeps doing what only it can do, and nightlies stop waiting
     # on it.
@@ -345,7 +345,7 @@ jobs:
     # 'workflow_dispatch'` is the first term and short-circuits — so no
     # PR-authored code can execute on the owner's hardware. If that `if:`
     # is ever widened to include a `pull_request` branch, this job MUST
-    # move to `macos-14` first.
+    # move to `macos-15` first.
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 60
     outputs:
@@ -376,9 +376,9 @@ jobs:
         # even though genuinely installed on the VM. Homebrew symlinks
         # every formula's binaries into this one prefix, so prepending it
         # once here covers brew + cmake + ninja for the rest of the job.
-        # GitHub-hosted macos-14 runners don't need this (their images
+        # GitHub-hosted macos-15 runners don't need this (their images
         # ship Homebrew already on PATH), so this step is a no-op there
-        # if this job is ever pointed back at macos-14 (`brew --prefix`
+        # if this job is ever pointed back at macos-15 (`brew --prefix`
         # on Intel image `/usr/local` — this /opt/homebrew path is
         # arm64-specific to this runner).
         run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"

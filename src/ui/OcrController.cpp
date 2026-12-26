@@ -375,8 +375,7 @@ OcrController::SubmitResult OcrController::submitPage(IDocument *doc, int page, 
         m_pending.erase(existing);
     }
 
-    // Render the page on the calling (UI) thread. PDF rendering via
-    // QPdfDocument is not safe off the main thread; an image's
+    // Render the page on the calling (UI) thread. An image's
     // QImage::copy is cheap. Doing this up front means the worker
     // lambda owns nothing UI-thread-only.
     QImage source = doc->renderPageForOcr(page);

@@ -50,7 +50,7 @@ class PaintCounter : public QObject {
 // Per-spin wait, ms. What it represents: the window a worker-thread render
 // completion gets to post its update() back to the GUI thread before we
 // call the spin "quiet". Range tried: 0 (declares quiescence while a
-// QPdfView async render is still in flight — false-settled walks), 5..25
+// PageView async render is still in flight — false-settled walks), 5..25
 // (all stable offscreen; 10 keeps a settled step at ~20 ms overhead).
 // Symptom it fixes: raise it if waitForPaintQuiescence returns true while
 // the very next grab() is still mid-render (the walk's eventually-non-blank

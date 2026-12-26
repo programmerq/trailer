@@ -19,6 +19,7 @@ duplicated here.
 | `qpdf-LICENSE.txt` | qpdf | 12.3.2 | Apache-2.0 | https://raw.githubusercontent.com/qpdf/qpdf/v12.3.2/LICENSE.txt |
 | `qpdf-NOTICE.md` | qpdf | 12.3.2 | Apache-2.0 (NOTICE) | https://raw.githubusercontent.com/qpdf/qpdf/v12.3.2/NOTICE.md |
 | `libjpeg-turbo-LICENSE.md` | libjpeg-turbo (qpdf's JPEG dependency) | 3.0.3 | IJG / modified BSD (zlib) | https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/3.0.3/LICENSE.md |
+| `pdfium-LICENSE.txt` | PDFium and the libraries built into it (FreeType, Little CMS, OpenJPEG, libpng, zlib, AGG, bigint) | 162.0.8230 (bblanchon.PDFium) | BSD-3-Clause, FTL, MIT, BSD-2-Clause, libpng-2.0, Zlib | raw.githubusercontent.com: chromium/pdfium, freetype/freetype, pnggroup/libpng, madler/zlib, bblanchon/pdfium-binaries (default branches, fetched 2026-12-24) |
 | `tomlplusplus-LICENSE.txt` | toml++ | 3.4.0 | MIT | https://raw.githubusercontent.com/marzer/tomlplusplus/v3.4.0/LICENSE |
 | `paddleocr-LICENSE.txt` | PaddleOCR (`ppocr_en_dict.txt`, embedded) | v2.7.0 | Apache-2.0 | https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/v2.7.0/LICENSE |
 | `qt-LGPL-3.0.txt` | Qt 6 (dynamically linked) | 6.11 | LGPL-3.0 | https://www.gnu.org/licenses/lgpl-3.0.txt |

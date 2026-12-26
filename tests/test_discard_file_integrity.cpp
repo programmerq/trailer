@@ -102,6 +102,24 @@ QString writeFixturePdf(const QString &path) {
 
 } // namespace
 
+// How many of this process's file descriptors point at `path` (Linux only;
+// -1 elsewhere). A closed document must hold none: on Windows an open handle
+// keeps the user's file from being renamed over or deleted on Save.
+int openHandlesTo(const QString &path) {
+#ifdef Q_OS_LINUX
+    const QString target = QFileInfo(path).canonicalFilePath();
+    int n = 0;
+    const QDir fds(QStringLiteral("/proc/self/fd"));
+    for (const QFileInfo &fi : fds.entryInfoList(QDir::Files | QDir::System | QDir::NoDotAndDotDot))
+        if (fi.symLinkTarget() == target)
+            ++n;
+    return n;
+#else
+    Q_UNUSED(path);
+    return -1;
+#endif
+}
+
 class TestDiscardFileIntegrity : public QObject {
     Q_OBJECT
   private slots:
@@ -306,6 +324,8 @@ void TestDiscardFileIntegrity::recoveredDocSurvivesAnotherAutoSaveTickThenExplic
         QVERIFY(doc.writeRecoverySnapshot(sidecar));
         store.recordSnapshot(path, sidecar);
     }
+    if (openHandlesTo(path) >= 0)
+        QCOMPARE(openHandlesTo(path), 0); // a destroyed document holds no handle
 
     PdfDocument doc(path);
     QVERIFY(doc.isValid());

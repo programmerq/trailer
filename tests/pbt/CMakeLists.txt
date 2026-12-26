@@ -44,7 +44,6 @@ endfunction()
 
 # The walk: 30 seeded navigation steps over a generated
 # mixed-orientation PDF (seed via TRAILER_PBT_SEED, evidence via
-# TRAILER_PBT_EVIDENCE_DIR). Drives the QPdfView in MainWindow, so it
-# links Qt PDF directly (same shape as test_uat_viewer).
+# TRAILER_PBT_EVIDENCE_DIR). Drives the PageView in MainWindow
+# (same shape as test_uat_viewer).
 trailer_add_pbt_test(test_pbt_walk_min test_pbt_walk_min.cpp)
-target_link_libraries(test_pbt_walk_min PRIVATE Qt6::Pdf Qt6::PdfWidgets)

@@ -26,7 +26,7 @@ SelectableTextLayer::SelectableTextLayer(QWidget *parent) : QWidget(parent) {
     m_docToView = [](QPointF p, int /*page*/) { return p; };
     m_pageAtView = [this](QPointF) { return m_currentPage; };
     // Resize-with-parent. The adapters install us as a child of the
-    // viewport (QPdfView's viewport / the image label) but don't
+    // viewport (PageView's viewport / the image label) but don't
     // call setGeometry on every viewport resize — installing as an
     // event filter on the parent gives us a hook to follow.
     if (parent) {

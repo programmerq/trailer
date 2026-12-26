@@ -1,4 +1,5 @@
 #include "PdfEditor.h"
+#include "pdf/PdfiumDocument.h"
 
 #include <qpdf/Constants.h>
 #include <qpdf/QPDF.hh>
@@ -14,7 +15,6 @@
 #include <QDir>
 #include <QImage>
 #include <QPainter>
-#include <QPdfDocument>
 #include <QThread>
 
 #include "util/TempPath.h"
@@ -909,9 +909,8 @@ bool PdfEditor::applyRedactions(const std::vector<Annotation> &annotations) {
     if (byPage.empty())
         return true;
 
-    // Write the current editor state to a temp file so QPdfDocument can
-    // render it. Qt's QPdfDocument is file-backed; it doesn't accept
-    // qpdf's in-memory graph directly. ScopedTempFile (not QTemporaryFile)
+    // Write the current editor state to a temp file so PDFium can
+    // render it: PDFium can't read qpdf's in-memory graph. ScopedTempFile (not QTemporaryFile)
     // because the latter holds the OS handle past close() on Windows,
     // which makes qpdf's subsequent fopen("wb") fail with EACCES.
     ScopedTempFile snapshot(QStringLiteral("trailer-redact-XXXXXX.pdf"));
@@ -929,8 +928,10 @@ bool PdfEditor::applyRedactions(const std::vector<Annotation> &annotations) {
         return false;
     }
 
-    QPdfDocument doc;
-    if (doc.load(snapshotPath) != QPdfDocument::Error::None)
+    // Its own engine document: this may run off the GUI thread, and the
+    // engine serialises access internally.
+    const std::shared_ptr<PdfiumDocument> doc = PdfiumDocument::open(snapshotPath, QString(), nullptr);
+    if (!doc)
         return false;
 
     // Render at 200 DPI so redacted pages still look crisp at 100%
@@ -964,7 +965,7 @@ bool PdfEditor::applyRedactions(const std::vector<Annotation> &annotations) {
 
             const QSize pixelSize(std::max(1, static_cast<int>(widthPts * scale)),
                                   std::max(1, static_cast<int>(heightPts * scale)));
-            QImage raster = doc.render(idx, pixelSize);
+            QImage raster = doc->render(idx, pixelSize);
             if (raster.isNull())
                 continue;
             // Force an alpha channel so the image XObject's SMask stays

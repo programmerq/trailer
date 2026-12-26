@@ -18,6 +18,13 @@ entries terse and user-visible; CI / infrastructure churn lives in the
 
 ### Changed
 
+- **PDFs render through PDFium directly, in Trailer's own page view.** Qt PDF
+  is no longer used. Continuous, Single Page and Two Pages are one view with
+  one geometry, so a drag or a mark lands where you point at Fit Page, Fit
+  Width and Actual Size, at 72 and 96 DPI. A page operation or Save on a
+  password-protected PDF no longer leaves the view blank. Text extraction for
+  selection is about 60 times faster per page.
+
 ### Removed
 
 - **My Card and AutoFill.** The Forms ▸ AutoFill and My Card commands, the

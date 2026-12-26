@@ -107,17 +107,16 @@ struct DocumentSnapshot {
     // todo/2026-10-15-problem-report-ocr-text: they can't yet tell visible text from an invisible OCR layer.
     //
     // IDocument::pageHasText() for the CURRENTLY DISPLAYED page: true iff
-    // Qt's PDF text extraction (QPdfDocument::getAllText) returns
+    // PDFium's text extraction returns
     // non-empty text for this page. PDF-only — always false for Image
     // docs (no native PDF text object to extract). CAVEAT: this is a bare
     // "did extraction return something" probe. Standard PDF text
     // extraction does not consult the text render mode, so it reads
     // IDENTICALLY for genuinely visible text and for an invisible (PDF
     // render mode 3) OCR layer over a scan — this field alone cannot
-    // tell them apart. Qt PDF's public API (QPdfDocument / QPdfSelection)
-    // exposes no render-mode information at all; reading it would mean
-    // walking the page's raw content-stream operators via qpdf, judged
-    // disproportionate for an on-demand diagnostic field.
+    // tell them apart. PDFium can report it per text
+    // object (FPDFTextObj_GetTextRenderMode), not yet wired up for this
+    // on-demand diagnostic field.
     bool currentPageHasExtractableText = false;
     // SelectableTextStore::hasResults() for the CURRENTLY DISPLAYED page:
     // true iff Trailer's OWN selection/search overlay currently has block

@@ -24,7 +24,7 @@
 #include <QMainWindow>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfView>
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QRect>
 #include <QScopeGuard>
@@ -111,7 +111,7 @@ void TestUatViewer::init() {
 
 // UAT-VWR-025 — Continuous-mode Down/Up/Space step by a screenful.
 //
-// In continuous (MultiPage) layout, QPdfView would otherwise delegate
+// In continuous (MultiPage) layout, PageView would otherwise delegate
 // the arrow keys to QAbstractScrollArea, which scrolls a tiny
 // line-step — so crossing a page on a long document takes dozens to
 // hundreds of presses. NavigablePdfView remaps Down/Up (and Space,
@@ -143,21 +143,21 @@ void TestUatViewer::uat_vwr_025_continuousArrowStepsByViewport() {
     QVERIFY(doc);
     QVERIFY2(doc->supportsViewModes(), "PDF documents support view modes");
 
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY2(view && view->document(),
-             "MainWindow should host a QPdfView with a document");
+             "MainWindow should host a PageView with a document");
 
     // Switch to continuous layout the same way View -> Continuous does.
     doc->setViewMode(ViewMode::Continuous);
     QApplication::processEvents();
-    QCOMPARE(view->pageMode(), QPdfView::PageMode::MultiPage);
+    QCOMPARE(view->pageMode(), PageView::PageMode::Continuous);
 
     // Fit-to-width stacks 8 A4 pages several screens tall, guaranteeing
     // a real vertical scroll range to step through. Pin the horizontal
     // scrollbar off so the viewport height (hence pageStep) stays stable
     // as pages lay out — otherwise an appearing/disappearing horizontal
     // bar jitters the page-step by a scrollbar-thickness mid-scroll.
-    view->setZoomMode(QPdfView::ZoomMode::FitToWidth);
+    view->setZoomMode(PageView::ZoomMode::FitToWidth);
     view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     QApplication::processEvents();
 
@@ -168,7 +168,7 @@ void TestUatViewer::uat_vwr_025_continuousArrowStepsByViewport() {
     QVERIFY2(pageStep > singleStep,
              "viewport page-step must exceed the line single-step");
 
-    // QPdfView lays out pages lazily, so the scroll range near the top
+    // PageView lays out pages lazily, so the scroll range near the top
     // reflects only the first few pages — a second page-step from the
     // top would otherwise hit that premature ceiling. Drive to the
     // bottom repeatedly until the maximum stops growing, forcing every
@@ -358,7 +358,7 @@ void TestUatViewer::uat_vwr_102_smallImageIgnoresStalePerTypeWindowGeometry() {
 // reading. Resizing is not a navigation command.
 //
 // The defect this pins, measured on Linux/offscreen at origin/main
-// 6606081: in continuous layout at a FIT zoom, QPdfView re-lays-out on
+// 6606081: in continuous layout at a FIT zoom, PageView re-lays-out on
 // every viewport resize and rescales every page, but the vertical
 // scrollbar keeps its ABSOLUTE pixel value across that rescale. A
 // 720x720 -> 680x690 window nudge moved a 300-page A4 document from
@@ -397,8 +397,8 @@ void TestUatViewer::uat_vwr_111_resizingTheWindowKeepsTheCurrentPage() {
     IDocument *doc = dv->currentDocument();
     QVERIFY(doc);
 
-    auto *view = mw->findChild<QPdfView *>();
-    QVERIFY2(view && view->document(), "MainWindow should host a QPdfView with a document");
+    auto *view = mw->findChild<PageView *>();
+    QVERIFY2(view && view->document(), "MainWindow should host a PageView with a document");
 
     QScrollBar *vbar = view->verticalScrollBar();
     QVERIFY(vbar);
@@ -425,7 +425,7 @@ void TestUatViewer::uat_vwr_111_resizingTheWindowKeepsTheCurrentPage() {
     doc->setViewMode(ViewMode::Continuous);
     doc->zoomFitPage();
     settleLayout();
-    QCOMPARE(view->pageMode(), QPdfView::PageMode::MultiPage);
+    QCOMPARE(view->pageMode(), PageView::PageMode::Continuous);
     QCOMPARE(doc->zoomMode(), ZoomMode::FitInView);
 
     doc->goToPage(kTargetPage);
@@ -462,7 +462,7 @@ void TestUatViewer::uat_vwr_111_resizingTheWindowKeepsTheCurrentPage() {
 // maximum + page step) is invariant to a pure viewport-height change,
 // because the maximum grows by whatever the page step loses. Without
 // that gate the anchor would scroll the document merely because the
-// viewport-relative line QPdfView derives "current page" from had
+// viewport-relative line PageView derives "current page" from had
 // crossed a page boundary — moving a document the reader could see was
 // already still. This pins both the invariant the gate reads and the
 // outcome it protects.
@@ -488,7 +488,7 @@ void TestUatViewer::uat_vwr_111_nonRescalingResizeLeavesTheViewAlone() {
     QVERIFY(dv);
     IDocument *doc = dv->currentDocument();
     QVERIFY(doc);
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view && view->document());
     QScrollBar *vbar = view->verticalScrollBar();
     QVERIFY(vbar);
@@ -510,14 +510,14 @@ void TestUatViewer::uat_vwr_111_nonRescalingResizeLeavesTheViewAlone() {
     QCOMPARE(doc->currentPage(), kTargetPage);
 
     // Park the reader just past the top of the target page, so the
-    // viewport-relative line QPdfView reads "current page" off sits close
+    // viewport-relative line PageView reads "current page" off sits close
     // enough to the page boundary that losing kShrink px of viewport
     // height carries it over — i.e. the reported page flips WITHOUT the
     // document having moved at all. That is the exact case the gate has
     // to sit out; without it this slot's scroll assertion fails.
     constexpr int kShrink = 200;
     const int pageTop = vbar->value();
-    const int lineOffset = vbar->pageStep() * 2 / 5; // QPdfView reads at 40%
+    const int lineOffset = vbar->pageStep() * 2 / 5; // PageView reads at 40%
     vbar->setValue(pageTop - lineOffset + 40);
     QApplication::processEvents();
     QCOMPARE(doc->currentPage(), kTargetPage);
@@ -541,7 +541,7 @@ void TestUatViewer::uat_vwr_111_nonRescalingResizeLeavesTheViewAlone() {
     // can see is not moving.
     QVERIFY2(doc->currentPage() != kTargetPage,
              "this slot only proves anything while the height change moves the "
-             "reported page; re-tune the parking offset if QPdfView's rule changed");
+             "reported page; re-tune the parking offset if PageView's rule changed");
 }
 
 // UAT-VWR-111 — before/after screenshots (uncommitted) for the resize anchor.

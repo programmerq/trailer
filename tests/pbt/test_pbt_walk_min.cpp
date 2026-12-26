@@ -55,7 +55,7 @@
 #include <QPageLayout>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfView>
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QRandomGenerator>
 #include <QSet>
@@ -115,7 +115,7 @@ constexpr int kBlankPollMs = 25;
 // (256 samples; a page must cover >1% of the central area to register —
 // see kMinWalkZoom below, which keeps that true), 32x32 (no extra signal,
 // 4x the loops). kCentralFrac 0.8 tried against 1.0 (full frame includes
-// QPdfView's own margins, diluting the surround fraction near the 99%
+// PageView's own margins, diluting the surround fraction near the 99%
 // boundary). Symptom to change: if calibration ever flags the settled
 // page-1 frame as blank, widen the grid before touching the threshold.
 constexpr int kGridN = 16;
@@ -309,7 +309,7 @@ class TestPbtWalkMin : public QObject {
     QList<bool> m_landscape;
     QList<Step> m_steps;
     QJsonArray m_traceActions;
-    QPdfView *m_view = nullptr;
+    PageView *m_view = nullptr;
 };
 
 void TestPbtWalkMin::init() {
@@ -482,8 +482,8 @@ void TestPbtWalkMin::walk_min() {
     QVERIFY(dv);
     IDocument *doc = dv->currentDocument();
     QVERIFY(doc);
-    m_view = mw->findChild<QPdfView *>();
-    QVERIFY2(m_view && m_view->document(), "MainWindow should host a QPdfView with a document");
+    m_view = mw->findChild<PageView *>();
+    QVERIFY2(m_view && m_view->document(), "MainWindow should host a PageView with a document");
     QCOMPARE(doc->pageCount(), pageCount); // docgen sanity: the spec round-trips
 
     // Settle the open, then wait out the staged-open grace window: content
@@ -517,7 +517,7 @@ void TestPbtWalkMin::walk_min() {
     {
         QVERIFY2(m_view->palette().color(QPalette::Dark).rgb() == oracle.surround.rgb(),
                  "BROKEN HARNESS: oracle surround colour no longer matches the canvas "
-                 "colour the app pins on the QPdfView (QPalette::Dark, "
+                 "colour the app pins on the PageView (QPalette::Dark, "
                  "PdfDocument::applyViewPalette) — blank detection would be vacuous");
         QWidget blankView;
         QPalette pal = blankView.palette();
@@ -617,7 +617,7 @@ void TestPbtWalkMin::walk_min() {
                 break;
             case Action::ViewModeToggle:
                 // SinglePage <-> Continuous only: both live in the same
-                // QPdfView. TwoPages swaps in a different widget
+                // PageView. TwoPages swaps in a different widget
                 // (TwoPageView), which this walk doesn't grab yet.
                 doc->setViewMode(doc->viewMode() == ViewMode::Continuous ? ViewMode::SinglePage
                                                                          : ViewMode::Continuous);

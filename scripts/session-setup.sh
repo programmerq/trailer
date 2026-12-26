@@ -5,7 +5,7 @@
 #
 # Only conda.anaconda.org and api.nuget.org are contacted, both reachable
 # under the default cloud network policy (download.qt.io and GitHub release
-# assets are not). Installs Qt 6.11 + QtPdf, qpdf, a matching GCC, cmake and
+# assets are not). Installs Qt 6.11, qpdf, a matching GCC, cmake and
 # ninja from conda-forge into one prefix, and the ONNX Runtime C++ SDK from
 # Microsoft's nuget package. Idempotent: a re-run with everything present
 # takes about a second. A clean install took 22 s on 2026-10-15.
@@ -47,14 +47,13 @@ if ! { "${MM_DIR}/bin/micromamba" --version; } >/dev/null 2>&1; then
     mv -f "${scratch}/bin/micromamba" "${MM_DIR}/bin/micromamba"
 fi
 
-# 2. Qt 6.11 (+ QtPdf, which conda-forge ships in qt6-webengine), qpdf,
-#    a matching GCC, cmake, ninja. Everything links against this prefix's
-#    own libstdc++, so use its compiler, not the system g++. qpdf stays at
+# 2. Qt 6.11 (qt6-main has every module Trailer uses), qpdf, a matching
+#    GCC, cmake, ninja. Everything links against this prefix's own libstdc++, so use its compiler, not the system g++. qpdf stays at
 #    11.9.0 to match Linux CI: qpdf 12 made QPDFObjectHandle's accessors
 #    const, so code that compiles against 12 can fail there.
-if [ ! -e "${PREFIX}/lib/cmake/Qt6Pdf/Qt6PdfConfig.cmake" ]; then
+if [ ! -e "${PREFIX}/lib/cmake/Qt6Svg/Qt6SvgConfig.cmake" ]; then
     "${MM_DIR}/bin/micromamba" create -y -q -r "${MM_DIR}/root" -p "${PREFIX}" -c conda-forge \
-        qt6-main=6.11.2 qt6-webengine=6.11.2 qpdf=11.9.0 cmake ninja cxx-compiler pkg-config
+        qt6-main=6.11.2 qpdf=11.9.0 cmake ninja cxx-compiler pkg-config
 fi
 
 # 3. ONNX Runtime C++ SDK, assembled from Microsoft's nuget package

@@ -22,7 +22,6 @@
 #include "document/SpreadLayout.h"
 #include "ui/DocumentView.h"
 #include "ui/MainWindow.h"
-#include "ui/TwoPageView.h"
 
 #include <QAbstractScrollArea>
 #include <QAction>
@@ -34,8 +33,7 @@
 #include <QLabel>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfPageNavigator>
-#include <QPdfView>
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QRect>
 #include <QScreen>
@@ -164,7 +162,7 @@ int displayedZoomPercent(MainWindow *mw) {
 // — so dividing it by the native point width yields the TRUE render scale the
 // user is looking at. Returns < 0 if the page could not be measured (not found,
 // or clipped at a viewport edge, which would make the width untrustworthy).
-double measuredCoverWidthLogical(TwoPageView *view) {
+double measuredCoverWidthLogical(PageView *view) {
     if (!view)
         return -1.0;
     view->verticalScrollBar()->setValue(0);
@@ -322,7 +320,7 @@ void TestUatTwoPage::uat_vwr_071_coverAlonePairingGeometry() {
     QApplication::processEvents();
     QCOMPARE(doc->viewMode(), ViewMode::TwoPages);
 
-    auto *twoPage = mw->findChild<TwoPageView *>(QStringLiteral("view.twoPage"));
+    auto *twoPage = mw->findChild<PageView *>();
     QVERIFY2(twoPage, "TwoPageView (objectName view.twoPage) must exist in Two-Pages mode");
     QVERIFY2(twoPage->isVisible(), "TwoPageView must be the visible surface in Two-Pages mode");
 
@@ -378,10 +376,10 @@ void TestUatTwoPage::uat_vwr_072_actualSizeTruthfulZoom() {
                             .arg(doc->zoomFactor())));
 
     // The custom surface must actually render at that same factor — the zoom is
-    // SHARED with QPdfView so the readout is truthful, not a separate scale. A
-    // desync between doc->zoomFactor() (read from QPdfView) and the TwoPageView's
+    // SHARED with PageView so the readout is truthful, not a separate scale. A
+    // desync between doc->zoomFactor() (read from PageView) and the TwoPageView's
     // render zoom would silently make the readout lie; assert they agree.
-    auto *twoPage = mw->findChild<TwoPageView *>(QStringLiteral("view.twoPage"));
+    auto *twoPage = mw->findChild<PageView *>();
     QVERIFY(twoPage);
     QVERIFY2(qFuzzyCompare(twoPage->zoomFactor(), doc->zoomFactor()),
              qPrintable(QStringLiteral("TwoPageView render zoom %1 must match the readout %2")
@@ -539,7 +537,7 @@ void TestUatTwoPage::uat_vwr_074_evidenceShots() {
     QVERIFY(twoPages->isEnabled());
     twoPages->trigger();
     QApplication::processEvents();
-    auto *twoPageView = mw->findChild<TwoPageView *>(QStringLiteral("view.twoPage"));
+    auto *twoPageView = mw->findChild<PageView *>();
     QVERIFY(twoPageView);
     // Step out via the REAL zoom-out action (not doc->zoomOut(), which would
     // leave the status-bar readout stale — the very bug this re-shoot corrects)
@@ -641,7 +639,7 @@ void TestUatTwoPage::uat_vwr_074_evidenceShots() {
 // UAT-VWR-075 — navigation stays live in Two-Pages mode. Previous/Next Page (and
 // thumbnail-click) route through IDocument::goToPage, which in two-up mode must
 // scroll the TwoPageView to the target page's spread — otherwise it would move
-// only the hidden QPdfView and read as an inert control. Regression guard
+// only the hidden PageView and read as an inert control. Regression guard
 // for the correctness-review finding.
 void TestUatTwoPage::uat_vwr_075_navigationScrollsSpread() {
     QVERIFY(m_scratch.isValid());
@@ -661,7 +659,7 @@ void TestUatTwoPage::uat_vwr_075_navigationScrollsSpread() {
     doc->setViewMode(ViewMode::TwoPages);
     QApplication::processEvents();
 
-    auto *twoPage = mw->findChild<TwoPageView *>(QStringLiteral("view.twoPage"));
+    auto *twoPage = mw->findChild<PageView *>();
     QVERIFY(twoPage);
     QScrollBar *vbar = twoPage->verticalScrollBar();
     QVERIFY2(vbar->maximum() > 0, "need a real scroll range to observe navigation");
@@ -698,7 +696,7 @@ void TestUatTwoPage::uat_vwr_076_relayoutOnPageDelete() {
     doc->setViewMode(ViewMode::TwoPages);
     QApplication::processEvents();
 
-    auto *twoPage = mw->findChild<TwoPageView *>(QStringLiteral("view.twoPage"));
+    auto *twoPage = mw->findChild<PageView *>();
     QVERIFY(twoPage);
     // 6 pages, cover-alone: [1],[2,3],[4,5],[6] → 4 spreads.
     QCOMPARE(int(twoPage->spreads().size()), 4);
@@ -714,8 +712,8 @@ void TestUatTwoPage::uat_vwr_076_relayoutOnPageDelete() {
 // UAT-VWR-077 — the current-page indicator tracks free-scroll in Two-Pages mode
 // instead of freezing on the first spread. Free-scrolling the TwoPageView must
 // advance doc->currentPage() (which the sidebar highlight polls) and emit
-// TwoPageView::currentPageChanged. Regression guard for the Preview-parity miss
-// where the indicator froze because the hidden QPdfView navigator can't observe
+// PageView::currentPageChanged. Regression guard for the Preview-parity miss
+// where the indicator froze because the hidden PageView navigator can't observe
 // the custom surface's scrolling.
 void TestUatTwoPage::uat_vwr_077_livePageTrackingOnFreeScroll() {
     QVERIFY(m_scratch.isValid());
@@ -735,7 +733,7 @@ void TestUatTwoPage::uat_vwr_077_livePageTrackingOnFreeScroll() {
     doc->setViewMode(ViewMode::TwoPages);
     QApplication::processEvents();
 
-    auto *twoPage = mw->findChild<TwoPageView *>(QStringLiteral("view.twoPage"));
+    auto *twoPage = mw->findChild<PageView *>();
     QVERIFY(twoPage);
     QScrollBar *vbar = twoPage->verticalScrollBar();
     QVERIFY2(vbar->maximum() > 0, "need a real scroll range to observe live tracking");
@@ -747,12 +745,12 @@ void TestUatTwoPage::uat_vwr_077_livePageTrackingOnFreeScroll() {
 
     // The view must emit currentPageChanged as we free-scroll — and the tracked
     // current page must advance past the first spread, not stay frozen at 0.
-    QSignalSpy spy(twoPage, &TwoPageView::currentPageChanged);
+    QSignalSpy spy(twoPage, &PageView::currentPageChanged);
     vbar->setValue(vbar->maximum());
     QApplication::processEvents();
 
     QVERIFY2(spy.count() > 0,
-             "free-scrolling must emit TwoPageView::currentPageChanged");
+             "free-scrolling must emit PageView::currentPageChanged");
     QVERIFY2(doc->currentPage() > 0,
              qPrintable(QStringLiteral("current page must advance on free-scroll, not freeze at "
                                        "the first spread; got %1")
@@ -761,7 +759,7 @@ void TestUatTwoPage::uat_vwr_077_livePageTrackingOnFreeScroll() {
 
 // UAT-VWR-078 — Fit-Width / Fit-Page are spread-aware in Two-Pages mode: a
 // facing spread (page1 + gutter + page2) fits the viewport WIDTH without
-// horizontal overflow. QPdfView's per-page fit would leave a whole page hanging
+// horizontal overflow. PageView's per-page fit would leave a whole page hanging
 // off the edge, so the fit must route through the custom surface. Regression
 // guard for the overflowing-spread fit finding.
 void TestUatTwoPage::uat_vwr_078_spreadAwareFitNoOverflow() {
@@ -782,7 +780,7 @@ void TestUatTwoPage::uat_vwr_078_spreadAwareFitNoOverflow() {
     doc->setViewMode(ViewMode::TwoPages);
     QApplication::processEvents();
 
-    auto *twoPage = mw->findChild<TwoPageView *>(QStringLiteral("view.twoPage"));
+    auto *twoPage = mw->findChild<PageView *>();
     QVERIFY(twoPage);
     QScrollBar *hbar = twoPage->horizontalScrollBar();
 
@@ -854,7 +852,7 @@ void TestUatTwoPage::uat_vwr_079_zoomReadoutMatchesRenderScale() {
     QApplication::processEvents();
     QCOMPARE(doc->viewMode(), ViewMode::TwoPages);
 
-    auto *twoPage = mw->findChild<TwoPageView *>(QStringLiteral("view.twoPage"));
+    auto *twoPage = mw->findChild<PageView *>();
     QVERIFY(twoPage);
 
     // Native point width of the cover, read WITHOUT rendering (same value the
@@ -885,7 +883,10 @@ void TestUatTwoPage::uat_vwr_079_zoomReadoutMatchesRenderScale() {
                                            "on screen (not clipped) — widen the "
                                            "window if this fails")
                                 .arg(QLatin1String(ctx))));
-        const int truePct = int(std::lround(logicalW / nativeW * 100.0));
+        // 100 % is actual size: a point is logicalDpi / 72 logical pixels, the
+        // same scale in every view mode.
+        const double pxPerPtAt100 = twoPage->logicalDpiY() / 72.0;
+        const int truePct = int(std::lround(logicalW / (nativeW * pxPerPtAt100) * 100.0));
         qInfo().noquote() << "ZOOM-READOUT" << ctx << "shown%" << shownPct
                           << "painted%" << truePct << "logicalW" << logicalW
                           << "nativeW" << nativeW << "dpr" << screenDpr();
@@ -964,7 +965,7 @@ void TestUatTwoPage::uat_vwr_080_dprBackingResolution() {
 
     doc->setViewMode(ViewMode::TwoPages);
     QApplication::processEvents();
-    auto *twoPage = mw->findChild<TwoPageView *>(QStringLiteral("view.twoPage"));
+    auto *twoPage = mw->findChild<PageView *>();
     QVERIFY(twoPage);
 
     // Actual Size — a clean lw = native point width for the resolution math.
@@ -1007,10 +1008,12 @@ void TestUatTwoPage::uat_vwr_080_dprBackingResolution() {
     // with the view's own render.
     const double nativeW = doc->pageSizeHint(0).width();
     const double nativeH = doc->pageSizeHint(0).height();
-    const double zoom = doc->zoomFactor();
+    // 100 % is the page's physical size: logicalDpi / 72 pixels per point.
+    const double zoom = doc->zoomFactor() * twoPage->logicalDpiY() / 72.0;
     QVERIFY(nativeW > 0.0 && nativeH > 0.0);
-    const QImage pageImg = twoPage->renderPageImage(0);
-    QVERIFY2(!pageImg.isNull(), "renderPageImage(0) must produce the page raster");
+    QTRY_VERIFY2(!twoPage->renderedImage(0).isNull() && !twoPage->hasPendingRenders(),
+                 "the view must render page 0");
+    const QImage pageImg = twoPage->renderedImage(0);
 
     const int expDevW = int(std::ceil(nativeW * zoom * dpr));
     const int expDevH = int(std::ceil(nativeH * zoom * dpr));
@@ -1094,7 +1097,7 @@ void TestUatTwoPage::uat_vwr_081_nextPageWalksAllSpreads() {
     doc->zoomActual();
     QApplication::processEvents();
 
-    auto *twoPage = mw->findChild<TwoPageView *>(QStringLiteral("view.twoPage"));
+    auto *twoPage = mw->findChild<PageView *>();
     QVERIFY(twoPage);
     QVERIFY2(twoPage->verticalScrollBar()->maximum() > 0,
              "need a real scroll range so each spread can top-align");
@@ -1190,7 +1193,7 @@ void TestUatTwoPage::uat_vwr_082_oversizedSpreadTracking() {
     doc->setViewMode(ViewMode::TwoPages);
     QApplication::processEvents();
 
-    auto *twoPage = mw->findChild<TwoPageView *>(QStringLiteral("view.twoPage"));
+    auto *twoPage = mw->findChild<PageView *>();
     QVERIFY(twoPage);
     QScrollBar *vbar = twoPage->verticalScrollBar();
 
@@ -1223,7 +1226,7 @@ void TestUatTwoPage::uat_vwr_082_oversizedSpreadTracking() {
     // advancing to spread 1 is correct (its top reaches the viewport top).
     // scrollToPage sets vbar to absoluteTop(spread1) - kOuterMargin, i.e. exactly
     // this switch point. currentPage() legitimately becomes 1 here.
-    twoPage->scrollToPage(1); // spread [2,3], leading page index 1
+    twoPage->goToPage(1); // spread [2,3], leading page index 1
     QApplication::processEvents();
     const int spread1TopAlign = vbar->value();
     QVERIFY2(spread1TopAlign > 0, "spread 1 must have a real top-align offset");
@@ -1241,7 +1244,7 @@ void TestUatTwoPage::uat_vwr_082_oversizedSpreadTracking() {
                             .arg(bottomHalf)
                             .arg(spread1TopAlign)));
 
-    QSignalSpy spy(twoPage, &TwoPageView::currentPageChanged);
+    QSignalSpy spy(twoPage, &PageView::currentPageChanged);
     vbar->setValue(bottomHalf);
     QApplication::processEvents();
 
@@ -1266,10 +1269,10 @@ void TestUatTwoPage::uat_vwr_082_oversizedSpreadTracking() {
 // pair reachable via Cmd-1/2/3 (View menu actions, the user's real path)
 // from a page far from the start of a 24-page document and asserts BOTH
 // sides agree after every switch: doc->currentPage() (the model /
-// sidebar's source of truth) AND the QPdfView pageNavigator's own
+// sidebar's source of truth) AND the PageView pageNavigator's own
 // currentPage() (what Single/Continuous actually paint). Two-Pages mode is
-// checked via doc->currentPage() (TwoPageView has no QPdfView surface) plus
-// the hidden QPdfView navigator, which goToPage() keeps in sync so a
+// checked via doc->currentPage() (TwoPageView has no PageView surface) plus
+// the hidden PageView navigator, which goToPage() keeps in sync so a
 // switch back to Single/Continuous lands correctly too.
 void TestUatTwoPage::uat_vwr_101_modeSwitchPreservesCurrentPage() {
     QVERIFY(m_scratch.isValid());
@@ -1297,7 +1300,7 @@ void TestUatTwoPage::uat_vwr_101_modeSwitchPreservesCurrentPage() {
     auto *twoPages = findAction(mw, QStringLiteral("action.view.twoPages"));
     QVERIFY2(single && continuous && twoPages, "view-mode actions must exist");
 
-    auto *view = mw->findChild<QPdfView *>();
+    auto *view = mw->findChild<PageView *>();
     QVERIFY(view);
 
     const int targetPage = 15;
@@ -1310,10 +1313,10 @@ void TestUatTwoPage::uat_vwr_101_modeSwitchPreservesCurrentPage() {
     QApplication::processEvents();
     QCOMPARE(doc->viewMode(), ViewMode::SinglePage);
     QCOMPARE(doc->currentPage(), targetPage);
-    QCOMPARE(view->pageNavigator()->currentPage(), targetPage);
+    QCOMPARE(view->currentPage(), targetPage);
 
     // Single -> Continuous (Cmd-1): the exact owner-reported transition.
-    // Model and the actual QPdfView surface must agree.
+    // Model and the actual PageView surface must agree.
     continuous->trigger();
     QApplication::processEvents();
     QCOMPARE(doc->viewMode(), ViewMode::Continuous);
@@ -1322,18 +1325,18 @@ void TestUatTwoPage::uat_vwr_101_modeSwitchPreservesCurrentPage() {
                                        "%1; got %2")
                             .arg(targetPage)
                             .arg(doc->currentPage())));
-    QVERIFY2(view->pageNavigator()->currentPage() == targetPage,
-             qPrintable(QStringLiteral("Single -> Continuous: the QPdfView surface must "
+    QVERIFY2(view->currentPage() == targetPage,
+             qPrintable(QStringLiteral("Single -> Continuous: the PageView surface must "
                                        "actually be showing page %1, not silently reset to "
                                        "page 1; got %2")
                             .arg(targetPage)
-                            .arg(view->pageNavigator()->currentPage())));
+                            .arg(view->currentPage())));
 
     // Continuous -> Single (Cmd-2): the reverse direction, for symmetry.
     single->trigger();
     QApplication::processEvents();
     QCOMPARE(doc->currentPage(), targetPage);
-    QCOMPARE(view->pageNavigator()->currentPage(), targetPage);
+    QCOMPARE(view->currentPage(), targetPage);
 
     // Single -> Two Pages (Cmd-3): the page must land on the spread that
     // contains it, not reset to the cover.
@@ -1347,7 +1350,7 @@ void TestUatTwoPage::uat_vwr_101_modeSwitchPreservesCurrentPage() {
                             .arg(doc->currentPage())));
 
     // Two Pages -> Continuous (Cmd-1): the page survives the round trip
-    // back through the QPdfView surface.
+    // back through the PageView surface.
     continuous->trigger();
     QApplication::processEvents();
     QVERIFY2(doc->currentPage() == targetPage,
@@ -1355,13 +1358,13 @@ void TestUatTwoPage::uat_vwr_101_modeSwitchPreservesCurrentPage() {
                                        "%1; got %2")
                             .arg(targetPage)
                             .arg(doc->currentPage())));
-    QCOMPARE(view->pageNavigator()->currentPage(), targetPage);
+    QCOMPARE(view->currentPage(), targetPage);
 }
 
 // UAT-VWR-102 — real dogfooding bug: "going to 'two page' mode makes the
 // page 1 spill halfway off the document area and it populates a
 // scrollbar" — entering Two-Pages mode from Single Page while the zoom
-// MODE is Fit Page (QPdfView's FitInView, computed for ONE page) used to
+// MODE is Fit Page (PageView's FitInView, computed for ONE page) used to
 // carry that per-page zoom factor straight into the two-page spread
 // unchanged, so two pages side by side at a one-page-fit zoom overflow the
 // viewport width by roughly a whole page. The rule this pins: entering
@@ -1409,10 +1412,11 @@ void TestUatTwoPage::uat_vwr_102_twoPagesEntryRefitsSpreadFromFitPage() {
     // Precondition: at that single-page fit zoom, two pages + the gutter
     // really would overflow a 650px-wide viewport — otherwise this window
     // size doesn't actually exercise the bug.
-    auto *twoPage = mw->findChild<TwoPageView *>(QStringLiteral("view.twoPage"));
+    auto *twoPage = mw->findChild<PageView *>();
     QVERIFY(twoPage);
     const double onePageWidthPts = doc->pageSizeHint(0).width();
-    QVERIFY2(onePageWidthPts * 2.0 * singlePageFitZoom > double(mw->width()),
+    QVERIFY2(onePageWidthPts * 2.0 * singlePageFitZoom * twoPage->logicalDpiY() / 72.0 >
+                 double(mw->width()),
              "precondition: two pages at the single-page fit zoom must overflow the window");
 
     // Evidence shot (before-switch state). Writes an uncommitted PNG only when

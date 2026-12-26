@@ -16,9 +16,8 @@
 #include <QLabel>
 #include <QObject>
 #include <QPainter>
-#include <QPdfDocument>
-#include <QPdfSelection>
-#include <QPdfView>
+#include "pdf/PdfiumDocument.h"
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QResizeEvent>
 #include <QScrollArea>
@@ -105,6 +104,46 @@ QString writeInvisibleRenderModePdf(const QString &path, const QString &text) {
     return path;
 }
 
+// A one-page PDF with visible Helvetica `text` drawn at page-space (x, y),
+// with `pageExtra` added to the page dictionary (a /Rotate, a /CropBox).
+QString writeTextPdf(const QString &path, const QByteArray &text, int x, int y,
+                     const QByteArray &pageExtra) {
+    const QByteArray content = "BT /F1 36 Tf " + QByteArray::number(x) + " " +
+                               QByteArray::number(y) + " Td (" + text + ") Tj ET";
+    QList<QByteArray> objects;
+    objects << "<< /Type /Catalog /Pages 2 0 R >>";
+    objects << "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
+    objects << "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] " + pageExtra +
+                   " /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>";
+    objects << "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    objects << "<< /Length " + QByteArray::number(content.size()) + " >>\nstream\n" + content +
+                   "\nendstream";
+    QByteArray out = "%PDF-1.4\n";
+    QList<int> offsets;
+    for (int i = 0; i < objects.size(); ++i) {
+        offsets << static_cast<int>(out.size());
+        out += QByteArray::number(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const int xrefOffset = static_cast<int>(out.size());
+    const int n = static_cast<int>(objects.size()) + 1;
+    out += "xref\n0 " + QByteArray::number(n) + "\n0000000000 65535 f \n";
+    for (int off : offsets)
+        out += QByteArray::number(off).rightJustified(10, '0') + " 00000 n \n";
+    out += "trailer\n<< /Size " + QByteArray::number(n) + " /Root 1 0 R >>\n";
+    out += "startxref\n" + QByteArray::number(xrefOffset) + "\n%%EOF";
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return {};
+    f.write(out);
+    return path;
+}
+
+// Share of `ink` covered by `r`.
+double coverageOf(const QRectF &r, const QRect &ink) {
+    const QRectF i = r.intersected(QRectF(ink));
+    return (i.width() * i.height()) / (double(ink.width()) * ink.height());
+}
+
 } // namespace
 
 class TestAdapters : public QObject {
@@ -131,6 +170,8 @@ class TestAdapters : public QObject {
     void pdfDocumentNativeTextDragSelectsRealString();
     void pdfDocumentNativeTextAlignsWithRenderedGlyphs();
     void pdfDocumentNativeTextMultiLineOrdering();
+    void pdfTextGeometryLandsOnInkWhenRotatedOrCropped_data();
+    void pdfTextGeometryLandsOnInkWhenRotatedOrCropped();
     void pdfDocumentInvisibleRenderModeTextIsIngestedAndSelectable();
     void printSupportReflectsValidity();
     void pdfDocumentRotationMarksDirtyAndSaveClears();
@@ -806,6 +847,60 @@ void TestAdapters::pdfDocumentNativeTextAlignsWithRenderedGlyphs() {
                         selected));
 }
 
+// Text rectangles (text layer, search hits, selection) must sit on the ink
+// PDFium renders, whatever the page's /Rotate and /CropBox origin. Geometry
+// is in displayed-page points; the render is 2 px per point.
+void TestAdapters::pdfTextGeometryLandsOnInkWhenRotatedOrCropped_data() {
+    QTest::addColumn<QByteArray>("pageExtra");
+    QTest::newRow("rotate-0") << QByteArray();
+    QTest::newRow("rotate-90") << QByteArray("/Rotate 90");
+    QTest::newRow("rotate-180") << QByteArray("/Rotate 180");
+    QTest::newRow("rotate-270") << QByteArray("/Rotate 270");
+    QTest::newRow("cropped") << QByteArray("/CropBox [100 400 500 792]");
+    QTest::newRow("cropped-rotate-90") << QByteArray("/CropBox [100 400 500 792] /Rotate 90");
+}
+
+void TestAdapters::pdfTextGeometryLandsOnInkWhenRotatedOrCropped() {
+    QFETCH(QByteArray, pageExtra);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = writeTextPdf(dir.filePath("t.pdf"), "InkProbe", 150, 600, pageExtra);
+    QVERIFY(!path.isEmpty());
+    PdfiumDocument::OpenError err = PdfiumDocument::OpenError::None;
+    auto doc = PdfiumDocument::open(path, {}, &err);
+    QVERIFY(doc);
+    const QSizeF pts = doc->pageSize(0);
+    const QImage img = doc->render(0, (pts * 2).toSize());
+    QVERIFY(!img.isNull());
+    const QRect ink = darkPixelBBox(img);
+    QVERIFY2(!ink.isEmpty(), "the page must show the text");
+    auto px = [](const QRectF &r) { return QRectF(r.topLeft() * 2, r.bottomRight() * 2); };
+    auto describe = [](const QRectF &r) {
+        return QStringLiteral("%1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
+    };
+
+    const auto lines = doc->textLines(0);
+    QCOMPARE(lines.size(), size_t(1));
+    QVERIFY2(coverageOf(px(lines[0].rect), ink) > 0.9,
+             qPrintable("text line " + describe(px(lines[0].rect)) + " vs ink " +
+                        describe(QRectF(ink))));
+
+    const auto hits = doc->search(0, QStringLiteral("probe"));
+    QCOMPARE(hits.size(), size_t(1));
+    QRectF hit;
+    for (const QRectF &r : hits[0])
+        hit |= px(r);
+    QVERIFY2(hit.intersects(QRectF(ink)) && QRectF(ink).contains(hit.center()),
+             qPrintable("search hit " + describe(hit) + " vs ink " + describe(QRectF(ink))));
+
+    // A drag across the ink's diagonal, in displayed-page points.
+    const QPointF a = QPointF(ink.topLeft()) / 2 + QPointF(0.5, 0.5);
+    const QPointF b = QPointF(ink.bottomRight()) / 2 - QPointF(0.5, 0.5);
+    const auto sel = doc->selection(0, a, b);
+    QVERIFY(sel.valid);
+    QCOMPARE(sel.text, QStringLiteral("InkProbe"));
+}
+
 // R1 multi-line (reviewer #6): a two-line page produces per-line blocks in
 // reading order with vertically ordered, non-overlapping rects — proving
 // the getAllText index → getSelectionAtIndex per-line mapping on real
@@ -901,20 +996,20 @@ void TestAdapters::pdfDocumentInvisibleRenderModeTextIsIngestedAndSelectable() {
     // getSelection()-based path (Select-tool route). A tight rect around
     // the ingested block's own bounds — the same shape PdfAdapter's
     // setTextSelectionTextProvider drag lambda drives in production —
-    // must resolve to non-empty, matching text. Loads its own QPdfDocument
-    // (PdfDocument doesn't expose the underlying Qt object) — cheap for a
-    // one-page fixture and keeps this a black-box check of the same Qt API
-    // AnnotationOverlay's provider calls.
+    // must resolve to non-empty, matching text. Opens its own engine
+    // document (PdfDocument doesn't expose its own) — cheap for a one-page
+    // fixture and a check of the same engine call AnnotationOverlay's
+    // provider makes.
     const QRect region = blocks.front().polygon.boundingRect();
     QVERIFY(!region.isEmpty());
-    QPdfDocument qdoc;
-    QCOMPARE(qdoc.load(path), QPdfDocument::Error::None);
-    const QPdfSelection sel =
-        qdoc.getSelection(0, QPointF(region.topLeft()) + QPointF(1, 1),
-                          QPointF(region.bottomRight()) - QPointF(1, 1));
-    QVERIFY2(sel.isValid(), "getSelection() must succeed over an invisible (3 Tr) text run");
-    QVERIFY2(sel.text().contains(QStringLiteral("InvisibleTrThreeKeyword")),
-             qPrintable(QStringLiteral("getSelection() missed the word, got: ") + sel.text()));
+    const auto qdoc = PdfiumDocument::open(path, QString(), nullptr);
+    QVERIFY(qdoc);
+    const PdfiumDocument::TextSpan sel =
+        qdoc->selection(0, QPointF(region.topLeft()) + QPointF(1, 1),
+                        QPointF(region.bottomRight()) - QPointF(1, 1));
+    QVERIFY2(sel.valid, "selection() must succeed over an invisible (3 Tr) text run");
+    QVERIFY2(sel.text.contains(QStringLiteral("InvisibleTrThreeKeyword")),
+             qPrintable(QStringLiteral("selection() missed the word, got: ") + sel.text));
 }
 
 void TestAdapters::printSupportReflectsValidity() {
@@ -1675,17 +1770,11 @@ void TestAdapters::pdfViewReflowsOnResizeInFitInView() {
 
     std::unique_ptr<QWidget> view(doc.createView(nullptr));
     QVERIFY(view != nullptr);
-    // createView returns a QStackedWidget hosting the QPdfView
-    // (Single/Continuous) and the custom TwoPageView, so reach the QPdfView by
-    // search rather than by casting the returned widget.
-    auto *pdfView = view->findChild<QPdfView *>();
-    QVERIFY2(pdfView != nullptr, "expected createView to host a QPdfView");
+    auto *pdfView = qobject_cast<PageView *>(view.get());
+    QVERIFY2(pdfView != nullptr, "expected createView to return the PageView");
 
-    // Empirical check of QPdfView's behaviour in FitInView mode. As
-    // of Qt 6.11, QPdfView::zoomFactor() always returns the
-    // user-supplied factor (default 1.0) even when zoomMode is a
-    // fit mode — the rendered scale is computed internally per paint
-    // and not exposed. So we observe the vertical scroll range:
+    // FitInView must re-fit on every resize. Observe the vertical scroll
+    // range:
     // - If FitInView reflows on resize, the page always fits the
     //   viewport and the scrollbar range is small / unchanged with
     //   the viewport area.
@@ -1696,14 +1785,10 @@ void TestAdapters::pdfViewReflowsOnResizeInFitInView() {
     // We force SinglePage so there's exactly one page to fit; the
     // default Continuous mode adds inter-page spacing and an
     // inherent extra scroll length unrelated to the fit math.
-    pdfView->setPageMode(QPdfView::PageMode::SinglePage);
-    // Show/resize through the wrapping QStackedWidget so its stacked layout
-    // sizes the hosted QPdfView to the viewport (a direct child resize would be
-    // overridden by that layout). The QPdfView is the stack's current widget in
-    // SinglePage/Continuous, so it fills the stack.
+    pdfView->setPageMode(PageView::PageMode::SinglePage);
     view->show();
     view->resize(800, 600);
-    pdfView->setZoomMode(QPdfView::ZoomMode::FitInView);
+    pdfView->setZoomMode(PageView::ZoomMode::FitInView);
     QCoreApplication::processEvents();
     QTest::qWait(50);
     const int largeRange =
@@ -1756,12 +1841,8 @@ void TestAdapters::pdfDownArrowStepsPageImmediatelyInFitMode() {
     doc.setViewMode(ViewMode::SinglePage);
 
     std::unique_ptr<QWidget> view(doc.createView(nullptr));
-    // createView returns a QStackedWidget wrapping the QPdfView and the
-    // TwoPageView; find the QPdfView within it.
-    auto *pdfView = view->findChild<QPdfView *>();
+    auto *pdfView = qobject_cast<PageView *>(view.get());
     QVERIFY(pdfView != nullptr);
-    // Show/resize through the wrapping QStackedWidget so its stacked layout
-    // sizes the hosted QPdfView (its current widget in SinglePage) to 800x600.
     view->show();
     view->resize(800, 600);
     QCoreApplication::processEvents();
@@ -2473,7 +2554,7 @@ void TestAdapters::pdfDocumentPageChangeNotifierFiresOnPageChange() {
     PageChangeNotifier *notifier = doc.pageChangeNotifier();
     QVERIFY2(notifier, "PdfDocument must expose a PageChangeNotifier");
 
-    // A view is required: the notifier is driven by the QPdfView navigator.
+    // A view is required: the notifier is driven by the PageView.
     std::unique_ptr<QWidget> view(doc.createView(nullptr));
     QVERIFY(view);
 

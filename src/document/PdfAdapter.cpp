@@ -3,7 +3,8 @@
 #include "ui/AnnotationOverlay.h"
 #include "ui/FormOverlay.h"
 #include "ui/SelectableTextLayer.h"
-#include "ui/TwoPageView.h"
+#include "pdf/PdfiumDocument.h"
+#include "ui/PageView.h"
 #include "util/DocumentSurroundColor.h"
 #include "util/TempPath.h"
 
@@ -25,22 +26,14 @@
 #include <QPageLayout>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfDocument>
-#include <QPdfDocumentRenderOptions>
-#include <QPdfPageNavigator>
-#include <QIdentityProxyModel>
-#include <QPdfBookmarkModel>
-#include <QPdfLink>
-#include <QPdfSearchModel>
-#include <QPdfSelection>
-#include <QPdfView>
 #include <QPrintDialog>
 #include <QPrinter>
+#include <QScreen>
 #include <QScrollBar>
+#include <QStandardItemModel>
 #include <QSizeF>
 #include <QThread>
 #include <QTimer>
-#include <QStackedWidget>
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
@@ -64,175 +57,10 @@ constexpr double kZoomMax = 16.0;
 // tried: 96 too coarse for 8pt scans, 300 blows memory on long docs).
 constexpr double kOcrRenderDpi = 144.0;
 
-// Bridge proxy for QPdfBookmarkModel: a vanilla QTreeView fetches
-// row text via Qt::DisplayRole, but QPdfBookmarkModel exposes its
-// title under the model's `Title` role (numerically Qt::UserRole).
-// Without this remap the tree shows a column of empty rows.
-class OutlineProxyModel : public QIdentityProxyModel {
-  public:
-    explicit OutlineProxyModel(QObject *parent = nullptr) : QIdentityProxyModel(parent) {}
-
-    QVariant data(const QModelIndex &proxyIndex, int role) const override {
-        if (role == Qt::DisplayRole) {
-            return QIdentityProxyModel::data(proxyIndex,
-                                             static_cast<int>(QPdfBookmarkModel::Role::Title));
-        }
-        return QIdentityProxyModel::data(proxyIndex, role);
-    }
-};
-
-class NavigablePdfView : public QPdfView {
-  public:
-    explicit NavigablePdfView(QWidget *parent) : QPdfView(parent) {}
-
-  protected:
-    // Resizing a window is not a navigation command — the page you are
-    // reading must survive it.
-    //
-    // QPdfView re-lays-out on every viewport resize, and in a FIT mode
-    // that re-layout RESCALES every page; but the vertical scrollbar
-    // keeps its ABSOLUTE pixel value across it (updateScrollBars() only
-    // re-ranges the bar, it never re-anchors the value). The same offset
-    // therefore points somewhere else in the document afterwards, and the
-    // reader is silently carried off. Measured on the 300-page A4 fixture
-    // in tests/uat: shrinking the window 720x720 -> 680x690 moved the view
-    // from page 212 to page 223 — an 11-page jump — with the scroll value
-    // unchanged at 127872 px. This is the same mechanism the deferred
-    // scroll restore in MainWindow::scheduleScrollPositionRestore() was
-    // written to survive at document-open time; it is fixed at the source
-    // here, so it also holds for every LATER re-layout (window resize,
-    // sidebar toggle, window-manager geometry pass).
-    //
-    // So: capture the page before the base class re-lays-out, and put it
-    // back after if the re-layout moved it.
-    //
-    // Known limit, stated rather than hidden: re-anchoring lands on the
-    // TOP of the page you were on, not the exact line you were reading —
-    // recovering the intra-page offset exactly would mean reimplementing
-    // QPdfView's per-page rounding. That is a drop of a refinement inside
-    // a page the user is still on, not a substitution, and it only
-    // ever happens on a resize that had already carried them off the page
-    // entirely.
-    //
-    // Deliberately narrow, because each condition rules out a way this
-    // could scroll the document when nothing was actually wrong:
-    //  - MultiPage only. In SinglePage the navigator does not track the
-    //    scroll offset at all, and Two-Pages renders through TwoPageView,
-    //    not this widget.
-    //  - Fit modes only. Under Custom/Actual the layout does NOT rescale
-    //    on resize, so the document has not moved under the reader.
-    //  - Only when the document was actually rescaled. Its laid-out height
-    //    (scroll maximum + page step) is invariant to a pure viewport
-    //    change: shrink the viewport by 30px and the maximum grows by the
-    //    same 30. So a height-only resize under Fit-Width, which changes
-    //    no page's size, leaves this alone — without that check we would
-    //    scroll the document just because the viewport-relative line
-    //    QPdfView derives "current page" from had crossed a boundary,
-    //    which is the very unrequested movement this exists to prevent.
-    //  - Only when the page actually changed. A resize that leaves you on
-    //    the same page is left completely alone, so this never disturbs
-    //    an intra-page offset it did not need to touch.
-    void resizeEvent(QResizeEvent *e) override {
-        auto *nav = pageNavigator();
-        auto *vbar = verticalScrollBar();
-        const bool inFitMode = zoomMode() == QPdfView::ZoomMode::FitInView ||
-                               zoomMode() == QPdfView::ZoomMode::FitToWidth;
-        const bool anchors = nav && vbar && document() && inFitMode &&
-                             pageMode() == QPdfView::PageMode::MultiPage;
-        // Read before the base class re-lays-out: the viewport is still
-        // its old size here, so these two are a consistent snapshot.
-        const int anchorPage = anchors ? nav->currentPage() : -1;
-        const int laidOutHeightBefore = anchors ? vbar->maximum() + vbar->pageStep() : 0;
-
-        QPdfView::resizeEvent(e);
-
-        if (anchorPage < 0)
-            return;
-        const int laidOutHeightAfter = vbar->maximum() + vbar->pageStep();
-        if (laidOutHeightAfter != laidOutHeightBefore && nav->currentPage() != anchorPage) {
-            // Zoom argument 0 means "leave the zoom alone" (see
-            // QPdfPageNavigator::jump's default), so re-anchoring cannot
-            // knock the view out of the fit mode that caused the rescale
-            // — unlike goToPage(), which passes a literal factor and has
-            // to re-assert the mode afterwards.
-            nav->jump(anchorPage, QPointF{}, 0);
-        }
-    }
-
-    void keyPressEvent(QKeyEvent *e) override {
-        if (pageMode() == QPdfView::PageMode::SinglePage) {
-            const int key = e->key();
-            QScrollBar *vbar = verticalScrollBar();
-            const bool atBottom = vbar->value() >= vbar->maximum();
-            const bool atTop = vbar->value() <= vbar->minimum();
-            auto *nav = pageNavigator();
-            const int current = nav->currentPage();
-            const int last = document() ? document()->pageCount() - 1 : 0;
-            // In fit modes the entire page is meant to fit the viewport,
-            // so Down/Space should step to the next page outright. The
-            // "scroll until you hit the bottom, then step" behaviour is
-            // correct for Custom zoom (the user might be reading a
-            // zoomed-in page) but wrong for fit modes — with slightly
-            // varying page sizes the user otherwise sees a small scroll
-            // before the step.
-            const bool inFitMode = zoomMode() == QPdfView::ZoomMode::FitInView ||
-                                   zoomMode() == QPdfView::ZoomMode::FitToWidth;
-            const bool stepDownReady = inFitMode || atBottom;
-            const bool stepUpReady = inFitMode || atTop;
-            if ((key == Qt::Key_Down || key == Qt::Key_PageDown || key == Qt::Key_Space) &&
-                stepDownReady && current < last) {
-                // Capture the active fit mode before jumping so we can
-                // re-apply it after the page change — passing the
-                // current zoomFactor instead would freeze the view at
-                // whatever scale the previous page chose, which is
-                // wrong when page sizes vary.
-                const QPdfView::ZoomMode mode = zoomMode();
-                nav->jump(current + 1, QPointF{}, zoomFactor());
-                if (inFitMode) {
-                    setZoomMode(mode);
-                }
-                verticalScrollBar()->setValue(verticalScrollBar()->minimum());
-                e->accept();
-                return;
-            }
-            if ((key == Qt::Key_Up || key == Qt::Key_PageUp) && stepUpReady && current > 0) {
-                const QPdfView::ZoomMode mode = zoomMode();
-                nav->jump(current - 1, QPointF{}, zoomFactor());
-                if (inFitMode) {
-                    setZoomMode(mode);
-                }
-                verticalScrollBar()->setValue(verticalScrollBar()->maximum());
-                e->accept();
-                return;
-            }
-        } else {
-            // Continuous (MultiPage) mode: QPdfView hands arrow keys to
-            // QAbstractScrollArea, whose Up/Down move by a small
-            // line-step — so reaching the next page on a long document
-            // by keyboard takes dozens to hundreds of presses. Step by
-            // roughly a screenful instead (matching Preview / Acrobat).
-            // Space follows Down for a consistent "advance" key.
-            // PageDown/PageUp are deliberately NOT handled here: they
-            // stay bound to MainWindow's Next/Previous Page shortcuts, so
-            // we let them fall through to QPdfView. QScrollBar::setValue
-            // clamps to [minimum, maximum], so no manual bounds check.
-            const int key = e->key();
-            QScrollBar *vbar = verticalScrollBar();
-            const int step = vbar->pageStep(); // ~ one viewport height
-            if (key == Qt::Key_Down || key == Qt::Key_Space) {
-                vbar->setValue(vbar->value() + step);
-                e->accept();
-                return;
-            }
-            if (key == Qt::Key_Up) {
-                vbar->setValue(vbar->value() - step);
-                e->accept();
-                return;
-            }
-        }
-        QPdfView::keyPressEvent(e);
-    }
-};
+// Item-data role of the outline model holding an entry's 0-based page.
+constexpr int kOutlinePageRole = Qt::UserRole + 1;
+// Pages searched between two posts of results to the GUI thread.
+constexpr int kSearchBatchPages = 32;
 } // namespace
 
 // Test-only device factory for the background document open (see the header).
@@ -240,53 +68,25 @@ class NavigablePdfView : public QPdfView {
 // lambda, so the worker never touches this static concurrently with a setter.
 PdfDocument::LoadDeviceFactory PdfDocument::s_loadDeviceFactory;
 
-// Test instrumentation (see PdfAdapter.h). Bumped only where a call actually
-// reaches pdfium — i.e. on a page-metrics cache MISS, once per page per load.
-std::atomic<qint64> PdfDocument::s_pagePointSizeEngineCalls{0};
-
-const PdfDocument::PageMetrics *PdfDocument::pageMetrics() const {
-    if (!m_valid || !m_doc)
-        return nullptr;
-    if (m_pageMetrics)
-        return &*m_pageMetrics;
-    const int total = m_doc->pageCount();
-    PageMetrics pm;
-    pm.sizes.reserve(static_cast<size_t>(std::max(0, total)));
-    pm.yOffsets.reserve(static_cast<size_t>(std::max(0, total) + 1));
-    double running = 0.0;
-    pm.yOffsets.push_back(0.0);
-    for (int i = 0; i < total; ++i) {
-        // The one and only place pdfium is asked for a page size: once per
-        // page per loaded page graph.
-        s_pagePointSizeEngineCalls.fetch_add(1, std::memory_order_relaxed);
-        const QSizeF sz = m_doc->pagePointSize(i);
-        pm.sizes.push_back(sz);
-        pm.maxWidth = std::max(pm.maxWidth, sz.width());
-        running += sz.height();
-        pm.yOffsets.push_back(running);
-    }
-    m_pageMetrics = std::move(pm);
-    return &*m_pageMetrics;
-}
 
 QSizeF PdfDocument::pagePoints(int page) const {
-    const PageMetrics *pm = pageMetrics();
-    if (!pm || page < 0 || static_cast<size_t>(page) >= pm->sizes.size())
-        return {};
-    return pm->sizes[static_cast<size_t>(page)];
+    // Sizes were read once, on the open worker; this is a vector lookup.
+    return m_doc ? m_doc->pageSize(page) : QSizeF();
 }
 
-void PdfDocument::attachDocSignals() {
-    if (!m_doc)
-        return;
-    // Central invalidation: every QPdfDocument::load()/close() transitions
-    // status (Ready -> Loading -> Ready, or -> Null), so hooking statusChanged
-    // covers the deferred open, unlock(), recoverFrom(), and every
-    // reloadViewerFromEditor() after a page-graph mutation — including any
-    // future load site — without each of them having to remember. Connected
-    // once, when m_doc is first adopted.
-    QObject::connect(m_doc.get(), &QPdfDocument::statusChanged, m_doc.get(),
-                     [this](QPdfDocument::Status) { invalidatePageMetrics(); });
+void PdfDocument::adoptEngineDocument(std::shared_ptr<PdfiumDocument> doc) {
+    // Close the old one now, not when its last holder (a render job) lets go:
+    // its file may be a preview about to be deleted, or the user's file about
+    // to be renamed over, and Windows refuses both while it is open.
+    if (m_doc && m_doc != doc)
+        m_doc->close();
+    m_doc = std::move(doc);
+    m_outlineModel.reset();
+    if (m_view)
+        m_view->setDocument(m_doc);
+    // Matches from the old page graph would point at the wrong pages.
+    if (!m_searchQuery.isEmpty())
+        startSearch();
 }
 
 void PdfDocument::setLoadDeviceFactoryForTesting(LoadDeviceFactory factory) {
@@ -295,7 +95,8 @@ void PdfDocument::setLoadDeviceFactoryForTesting(LoadDeviceFactory factory) {
 
 PdfDocument::PdfDocument(QString path)
     : m_path(std::move(path)), m_editor(std::make_shared<PdfEditor>()) {
-    // QPdfDocument::load (a whole-file read) runs on a worker kicked here, not
+    // The engine open (cross-reference parse and page sizes) runs on a worker
+    // kicked here, not
     // on the GUI thread. The ctor does NOT block: m_doc stays null and
     // m_valid/m_needsPassword stay unknown until a consumer forces the adopt
     // via ensureDocLoaded() (pageCount / needsPassword / createView), at which
@@ -308,7 +109,7 @@ PdfDocument::PdfDocument(QString path)
     startDocOpen();
     // Record the on-disk identity we opened so the save-time conflict guard
     // and the ExternalChangeMonitor can distinguish a later external write
-    // from our own. Independent of the QPdfDocument load.
+    // from our own. Independent of the engine open.
     captureFileBaseline();
 }
 
@@ -328,41 +129,17 @@ void PdfDocument::startDocOpen() {
                      QCoreApplication::instance(), [this]() { onDocOpenFinished(); });
     m_docOpenWatcher->setFuture(QtConcurrent::run([path, factory]() -> DocOpenResult {
         DocOpenResult r;
-        // Constructed on the worker thread → worker affinity, so the file
-        // reads QPdfDocument::load performs run OFF the GUI thread. This is the
-        // whole point of the item: the residual open IO no longer lands on the
-        // GUI thread.
-        auto *doc = new QPdfDocument();
-        QPdfDocument::Error error = QPdfDocument::Error::Unknown;
-        if (factory) {
-            // Test seam: load from an injected, instrumented QIODevice so the
-            // perf harness can observe the read thread. The device overload is
-            // event-loop-driven, so pump the worker's own event queue until the
-            // load settles. Parent the device to the document so it lives as
-            // long as QPdfDocument reads from it and moves with it below.
-            QIODevice *dev = factory(path);
-            dev->setParent(doc);
-            doc->load(dev);
-            while (doc->status() == QPdfDocument::Status::Loading)
-                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-            error = (doc->status() == QPdfDocument::Status::Ready)
-                        ? QPdfDocument::Error::None
-                        : QPdfDocument::Error::Unknown;
-        } else {
-            // Production path: the QString overload is a synchronous bounded
-            // progressive read (yields pageCount + a page-0 render), performed
-            // here on the worker.
-            error = doc->load(path);
-        }
-        // Hand the loaded document back to the GUI thread. moveToThread from the
-        // object's current (worker) thread sets its affinity + that of its
-        // children (the internal device); the target thread need not be pumping.
-        doc->moveToThread(QCoreApplication::instance()->thread());
-        r.doc = doc;
-        r.ok = (error == QPdfDocument::Error::None);
+        // The engine open reads the cross-reference table and every page's
+        // size here, on the worker, so none of it lands on the GUI thread.
+        // The test seam supplies an instrumented device to observe that.
+        std::unique_ptr<QIODevice> device;
+        if (factory)
+            device.reset(factory(path));
+        PdfiumDocument::OpenError error = PdfiumDocument::OpenError::Unknown;
+        r.doc = PdfiumDocument::open(path, QString(), &error, std::move(device));
         // Password-gated PDFs are a recoverable load failure: PdfAdapter::open
         // prompts and calls unlock(). Everything else stays permanently invalid.
-        r.needsPassword = (error == QPdfDocument::Error::IncorrectPassword);
+        r.needsPassword = (error == PdfiumDocument::OpenError::Password);
         return r;
     }));
 }
@@ -379,17 +156,10 @@ void PdfDocument::adoptDocOpenResult() {
     watcher->deleteLater();
     const DocOpenResult r = watcher->future().result();
 
-    // Adopt the worker's QPdfDocument (already moved to this, the GUI, thread).
-    // m_doc is a unique_ptr; take ownership of the raw pointer directly.
-    m_doc.reset(r.doc);
-    m_valid = r.ok;
+    m_doc = r.doc;
+    m_valid = r.doc != nullptr;
     m_needsPassword = r.needsPassword;
     m_docLoaded = true;
-    // The worker's load already happened, so no statusChanged will fire for it
-    // on this thread: drop any stale metrics explicitly, then hook the signal
-    // so every SUBSEQUENT load/close invalidates centrally.
-    invalidatePageMetrics();
-    attachDocSignals();
 
     // If createView already returned a "Loading…" placeholder container, swap in
     // the real view now that m_doc exists. In the common interactive path
@@ -470,7 +240,7 @@ void PdfDocument::ensureAnnotationHooksWired() {
     // never sets the dirty flag or logs an undo step. This preserves the
     // pre-async invariant (initial populate is never logged as a user edit)
     // without depending on the populate completing before the first edit.
-    QObject::connect(&m_annotations, &AnnotationStore::changed, m_doc.get(), [this]() {
+    QObject::connect(&m_annotations, &AnnotationStore::changed, m_signalContext.get(), [this]() {
         if (!m_suppressUndoLog)
             m_annotationsModified = true;
     });
@@ -498,9 +268,9 @@ void PdfDocument::startBackgroundLoad() {
     const QString path = m_path;
     const QString password = m_password;
     m_backgroundWatcher = std::make_unique<QFutureWatcher<BackgroundLoadResult>>();
-    // Context = m_doc.get() (a GUI-thread QObject); the finished slot runs
+    // Context = m_signalContext (a GUI-thread QObject); the finished slot runs
     // on the GUI thread and adopts the result.
-    QObject::connect(m_backgroundWatcher.get(), &QFutureWatcherBase::finished, m_doc.get(),
+    QObject::connect(m_backgroundWatcher.get(), &QFutureWatcherBase::finished, m_signalContext.get(),
                      [this]() { onBackgroundLoadFinished(); });
     m_backgroundWatcher->setFuture(QtConcurrent::run([path, password]() -> BackgroundLoadResult {
         // Keep the annotation sweep on a THROWAWAY qpdf
@@ -645,9 +415,9 @@ void PdfDocument::ensureAnnotationsLoadedSync() {
 }
 
 void PdfDocument::connectAnnotationHistory() {
-    QObject::connect(&m_annotations, &AnnotationStore::historyPushed, m_doc.get(),
+    QObject::connect(&m_annotations, &AnnotationStore::historyPushed, m_signalContext.get(),
                      [this]() { onAnnotationHistoryPushed(); });
-    QObject::connect(&m_annotations, &AnnotationStore::historyEvicted, m_doc.get(),
+    QObject::connect(&m_annotations, &AnnotationStore::historyEvicted, m_signalContext.get(),
                      [this]() { onAnnotationHistoryEvicted(); });
 }
 
@@ -692,15 +462,18 @@ bool PdfDocument::unlock(const QString &password) {
     if (!m_needsPassword)
         return false;
 
-    m_doc->setPassword(password);
-    const QPdfDocument::Error error = m_doc->load(m_path);
-    if (error != QPdfDocument::Error::None) {
+    // The open is fast once the cross-reference table is in the OS cache,
+    // and the user is waiting on the password prompt anyway.
+    PdfiumDocument::OpenError error = PdfiumDocument::OpenError::Unknown;
+    std::shared_ptr<PdfiumDocument> doc = PdfiumDocument::open(m_path, password, &error);
+    if (!doc) {
         // Wrong password or some other problem. Keep m_needsPassword
         // true only if it's still a password issue so the caller can
         // re-prompt; anything else becomes a hard failure.
-        m_needsPassword = (error == QPdfDocument::Error::IncorrectPassword);
+        m_needsPassword = (error == PdfiumDocument::OpenError::Password);
         return false;
     }
+    adoptEngineDocument(std::move(doc));
 
     m_valid = true;
     m_needsPassword = false;
@@ -723,37 +496,29 @@ PdfDocument::~PdfDocument() {
     // as it winds down. We deliberately do NOT wait for the worker — closing a
     // tab mid-load must never re-freeze the GUI.
     m_backgroundWatcher.reset();
+    // Queued search results and signal connections go with their context.
+    m_searchContext.reset();
+    if (m_searchCancel)
+        m_searchCancel->store(true);
+    m_signalContext.reset();
 
-    // Same for the initial doc-open worker. We must not block teardown on it,
-    // but we also must not leak the QPdfDocument it heap-allocated. We delete
-    // that result directly rather than routing through adoptDocOpenResult (whose
-    // view-building side effect is unwanted during teardown):
-    //   * already finished, not yet adopted → delete its QPdfDocument now, here
-    //     on the GUI thread (correct affinity — the worker moved it here); or
-    //   * still running → schedule that delete on the GUI thread once it
-    //     finishes (the continuation captures only the result by value, not
-    //     this), so a mid-open tab close neither blocks nor leaks.
-    if (m_docOpenWatcher) {
-        if (m_docOpenWatcher->future().isFinished()) {
-            if (!m_docLoaded)
-                delete m_docOpenWatcher->future().result().doc;
-        } else {
-            m_docOpenWatcher->future().then(QCoreApplication::instance(),
-                                            [](DocOpenResult r) { delete r.doc; });
-        }
-        m_docOpenWatcher.reset();
-    }
+    // Same for the initial doc-open worker: we must not block teardown on it.
+    // Its result owns the engine document through a shared_ptr, so an
+    // unadopted open is freed with the future, wherever it finishes.
+    m_docOpenWatcher.reset();
 
-    // QPdfDocument::close() (reached from ~QPdfDocument) synchronously
-    // emits currentPageChanged, which createView() wires to a lambda that
-    // calls ingestNativeTextLayer() → m_selectableText.put(). The view and
-    // its overlays are owned by the enclosing DocumentView, not by us, so
-    // they are still alive at teardown and the connection is still live.
-    // Because m_selectableText is declared after m_doc, member-wise
-    // destruction would free it *before* m_doc, so that teardown-time
-    // signal would touch an already-destroyed store (use-after-free).
-    // Flip m_valid first so ingestNativeTextLayer()'s guard short-circuits,
-    // then release m_doc here while every member is still alive.
+    // The view and its overlays belong to the enclosing DocumentView and can
+    // outlive us; every connection that calls back into this object uses
+    // m_signalContext (reset above) as its context, so none can fire now.
+    // Detach the view from the engine document so it stops rendering it.
+    if (m_view)
+        m_view->setDocument(nullptr);
+    // Close the engine document now: copies of it can outlive this object
+    // (the open future's result stays with its watcher until deleteLater
+    // runs, a render job may still hold it), and on Windows an open handle
+    // keeps the user's file from being renamed over or deleted.
+    if (m_doc)
+        m_doc->close();
     m_valid = false;
     m_doc.reset();
 }
@@ -787,11 +552,11 @@ QWidget *PdfDocument::createView(QWidget *parent) {
     if (m_docLoaded) {
         // Common path: the deferred off-thread open has already settled
         // (pageCount()/needsPassword() forced the adopt before the view is
-        // built). Return the real QPdfView directly — no wrapper — so the
-        // long-standing "createView returns the QPdfView" contract holds.
+        // built). Return the real PageView directly — no wrapper — so
+        // callers can find it as the view itself.
         return buildRealView(parent);
     }
-    // Async path: the initial QPdfDocument open is genuinely still in flight
+    // Async path: the initial engine open is genuinely still in flight
     // (e.g. createView called without a prior pageCount()). Return a container
     // showing an honest, self-describing "Loading…" placeholder — not a blank
     // pane, not fake content (it offers no control that cannot act) — and
@@ -818,122 +583,41 @@ QWidget *PdfDocument::buildRealView(QWidget *parent) {
         return label;
     }
 
-    auto *view = new NavigablePdfView(parent);
-    view->setDocument(m_doc.get());
-    view->setZoomMode(QPdfView::ZoomMode::Custom);
+    auto *view = new PageView(parent);
+    view->setDocument(m_doc);
+    view->setZoomMode(PageView::ZoomMode::Custom);
     view->setZoomFactor(1.0);
     // Fit-to-content on first show. Defer to the event loop so the
     // viewport has its real size after the tab insert + layout pass.
-    // Re-checks zero size and bails — a later resize will re-trigger
-    // this via the standard QPdfView FitInView path if it stuck. The
-    // small-doc upscale guard is the spec: docs that already fit at
-    // 100% stay at 100% rather than blowing up to fill the window.
+    // Re-checks zero size and bails. The small-doc upscale guard is the
+    // spec: docs that already fit at 100% stay at 100% rather than blowing
+    // up to fill the window.
     QTimer::singleShot(0, view, [this, view]() { applyInitialFitZoom(view); });
-    applyViewPalette(view);
     m_view = view;
-    if (m_searchModel) {
-        view->setSearchModel(m_searchModel.get());
-        if (m_currentResult >= 0) {
-            view->setCurrentSearchResultIndex(m_currentResult);
-        }
-    }
     applyViewMode();
+
+    // Every overlay maps page points through the view, the one owner of page
+    // geometry, so marks, text selection and form fields land where the page
+    // is painted in every mode, zoom and DPI.
+    auto docToView = [this](QPointF p, int page) -> QPointF {
+        return m_view ? m_view->mapFromPage(page, p) : p;
+    };
+    auto viewToDoc = [this](QPointF p, int page) -> QPointF {
+        return m_view ? m_view->mapToPage(page, p) : p;
+    };
+    auto pageAtView = [this](QPointF viewPt) -> int {
+        if (!m_view)
+            return -1;
+        const int page = m_view->pageAt(viewPt);
+        return page >= 0 ? page : m_view->currentPage();
+    };
 
     auto *overlay = new AnnotationOverlay(view->viewport());
     overlay->setStore(&m_annotations);
-    overlay->setPage(view->pageNavigator()->currentPage());
-    // Origin of `page` in viewport coordinates. This runs on EVERY
-    // document->view coordinate conversion: per polygon point of every
-    // selectable-text block, per annotation handle, per mouse move. It used to
-    // re-derive the whole-document aggregates (widest page, running Y offset,
-    // total content height) by walking every page and calling
-    // QPdfDocument::pagePointSize() on each — a mutex-guarded pdfium lookup —
-    // which made each conversion O(pageCount) and the first paint of a large
-    // document O(points x pages). The aggregates now come from the
-    // PageMetrics cache (points, zoom-independent, one pdfium pass per loaded
-    // page graph), so this is O(1) arithmetic. Keep it that way: any new
-    // whole-document term belongs in PageMetrics, not in a loop here.
-    auto pageOriginInView = [this](int page) -> QPointF {
-        if (!m_view || !m_doc || page < 0)
-            return {};
-        const PageMetrics *pm = pageMetrics();
-        // Past-the-end page index (a stale annotation whose page the document
-        // no longer has). Answered with the same default-QPointF this lambda
-        // already returns for the other invalid input, page < 0, above —
-        // rather than replicating what the removed loops happened to produce
-        // for a nonexistent page, which was QPdfDocument::pagePointSize()'s
-        // out-of-range (-1, -1) fed through the sums.
-        if (!pm || static_cast<size_t>(page) >= pm->sizes.size())
-            return {};
-        const double z = m_view->zoomFactor();
-        const QMargins m = m_view->documentMargins();
-        const int spacing = m_view->pageSpacing();
-        const QSize vp = m_view->viewport()->size();
-
-        const int total = static_cast<int>(pm->sizes.size());
-        const double maxW = pm->maxWidth * z;
-        const QSizeF pageSz = pm->sizes[static_cast<size_t>(page)];
-        const double pw = pageSz.width() * z;
-
-        if (m_view->pageMode() == QPdfView::PageMode::SinglePage) {
-            const int cur = m_view->pageNavigator()->currentPage();
-            if (page != cur)
-                return QPointF(-1e9, -1e9);
-            const double contentW = maxW + m.left() + m.right();
-            const double contentH = pageSz.height() * z + m.top() + m.bottom();
-            const double extraX = std::max(0.0, (vp.width() - contentW) / 2.0);
-            const double extraY = std::max(0.0, (vp.height() - contentH) / 2.0);
-            return QPointF(extraX + m.left() + (maxW - pw) / 2.0 -
-                               m_view->horizontalScrollBar()->value(),
-                           extraY + m.top() - m_view->verticalScrollBar()->value());
-        }
-
-        // Continuous: y is the stacked height of the pages above `page` plus
-        // one inter-page gap for each of them; contentH is the whole stack
-        // plus (total - 1) gaps. Both are the closed forms of the loops this
-        // replaced, so the geometry is bit-for-bit the same modulo
-        // floating-point summation order.
-        const double y = m.top() + pm->yOffsets[static_cast<size_t>(page)] * z +
-                         static_cast<double>(spacing) * page;
-        const double contentH = m.top() + m.bottom() + pm->yOffsets.back() * z +
-                                (total > 0 ? static_cast<double>(spacing) * (total - 1) : 0.0);
-        const double contentW = maxW + m.left() + m.right();
-        const double extraX = std::max(0.0, (vp.width() - contentW) / 2.0);
-        const double extraY = std::max(0.0, (vp.height() - contentH) / 2.0);
-        return QPointF(extraX + m.left() + (maxW - pw) / 2.0 -
-                           m_view->horizontalScrollBar()->value(),
-                       extraY + y - m_view->verticalScrollBar()->value());
-    };
-    overlay->setDocumentToView([this, pageOriginInView](QPointF p, int page) {
-        if (!m_view)
-            return p;
-        const double z = m_view->zoomFactor();
-        const QPointF origin = pageOriginInView(page);
-        return QPointF(origin.x() + p.x() * z, origin.y() + p.y() * z);
-    });
-    overlay->setViewToDocument([this, pageOriginInView](QPointF p, int page) {
-        if (!m_view)
-            return p;
-        const double z = m_view->zoomFactor();
-        if (z <= 0.0)
-            return p;
-        const QPointF origin = pageOriginInView(page);
-        return QPointF((p.x() - origin.x()) / z, (p.y() - origin.y()) / z);
-    });
-    overlay->setPageAtViewPoint([this, pageOriginInView](QPointF viewPt) -> int {
-        if (!m_view || !m_doc)
-            return -1;
-        const double z = m_view->zoomFactor();
-        const int total = m_doc->pageCount();
-        for (int i = 0; i < total; ++i) {
-            const QPointF origin = pageOriginInView(i);
-            const QSizeF pt = pagePoints(i);
-            const QRectF rect(origin.x(), origin.y(), pt.width() * z, pt.height() * z);
-            if (rect.contains(viewPt))
-                return i;
-        }
-        return m_view->pageNavigator()->currentPage();
-    });
+    overlay->setPage(view->currentPage());
+    overlay->setDocumentToView(docToView);
+    overlay->setViewToDocument(viewToDoc);
+    overlay->setPageAtViewPoint(pageAtView);
     overlay->setSourceSampler([this](QRectF docRect, QSize outPx, int page) -> QImage {
         if (!m_doc || page < 0 || docRect.isEmpty())
             return {};
@@ -944,82 +628,49 @@ QWidget *PdfDocument::buildRealView(QWidget *parent) {
         const double sy = outPx.height() / docRect.height();
         const QSize fullPx(std::max(1, static_cast<int>(pagePts.width() * sx)),
                            std::max(1, static_cast<int>(pagePts.height() * sy)));
-        QPdfDocumentRenderOptions opts;
-        opts.setScaledSize(fullPx);
-        opts.setScaledClipRect(QRect(static_cast<int>(docRect.x() * sx),
-                                     static_cast<int>(docRect.y() * sy), outPx.width(),
-                                     outPx.height()));
-        return m_doc->render(page, outPx, opts);
+        return m_doc->render(page, fullPx,
+                             QRect(static_cast<int>(docRect.x() * sx),
+                                   static_cast<int>(docRect.y() * sy), outPx.width(),
+                                   outPx.height()));
     });
     overlay->setTextSelectionProvider(
         [this](QPointF startDoc, QPointF endDoc, int page) -> std::vector<QRectF> {
             if (!m_doc || page < 0)
                 return {};
-            const QPdfSelection sel = m_doc->getSelection(page, startDoc, endDoc);
-            if (!sel.isValid())
+            const PdfiumDocument::TextSpan sel = m_doc->selection(page, startDoc, endDoc);
+            if (!sel.valid)
                 return {};
-            std::vector<QRectF> out;
-            for (const QPolygonF &poly : sel.bounds()) {
-                out.push_back(poly.boundingRect());
-            }
-            return out;
+            return sel.rects;
         });
     // Copy-able text for the same span, backing Select-tool Ctrl+C / Cmd+C
-    // (Tool-precedence rule, AnnotationOverlay.h). getSelection().text() is
-    // render-mode-agnostic — it reads the same Tj operators whether the
-    // glyphs paint visibly or not, so this covers invisible-text-layer
-    // (scanned + OCR'd) PDFs the same way it covers born-digital ones;
-    // verified against a synthetic Tr-3 (invisible render mode) fixture in
+    // (Tool-precedence rule, AnnotationOverlay.h). PDFium's text extraction is
+    // render-mode-agnostic — it reads the same Tj operators whether the glyphs
+    // paint visibly or not, so this covers invisible-text-layer (scanned +
+    // OCR'd) PDFs the same way it covers born-digital ones; see
     // pdfDocumentInvisibleRenderModeTextIsIngestedAndSelectable
     // (tests/test_adapters.cpp).
     overlay->setTextSelectionTextProvider(
         [this](QPointF startDoc, QPointF endDoc, int page) -> QString {
             if (!m_doc || page < 0)
                 return {};
-            return m_doc->getSelection(page, startDoc, endDoc).text();
+            return m_doc->selection(page, startDoc, endDoc).text;
         });
     // Point-over-text hover test for the Select-tool I-beam cursor (Tool-
-    // precedence rule, case 2 — AnnotationOverlay.h). Reuses the same
-    // per-page line-level blocks ingestNativeTextLayer() feeds
-    // SelectableTextStore for the None-tool path, rather than
-    // SelectableTextLayer::isPointOverText(): that helper tracks a single
-    // "current page", which would misreport for a second page partially
-    // visible during Continuous-mode scroll. Page-parameterised here
-    // (fed by the same per-point pageAt() the overlay already resolves on
-    // every mouse move) stays correct for every visible page, not just
-    // the "current" one. ingestNativeTextLayer() is idempotent
-    // (hasResults() short-circuits), so calling it on every hover is a
-    // cheap no-op after the first for that page.
-    //
-    // Frugality note: this rebuilds the page's view-space polygons on
-    // EVERY hover call rather than caching them the way SelectableText
-    // Layer::rebuildViewBlocks() does. Deliberate for now — a page's
-    // line count is tens, not thousands, so the per-hover cost is a
-    // handful of QPolygonF allocations, not a hot loop over the whole
-    // document. Revisit with a real (page, zoom)-keyed cache if profiling
-    // ever shows this on a dense multi-column page (a named trade, not an
-    // accidental one).
-    overlay->setPointOverTextProvider([this, pageOriginInView](QPointF viewPt, int page) -> bool {
+    // precedence rule, case 2 — AnnotationOverlay.h). Reuses the per-page
+    // line-level blocks ingestNativeTextLayer() feeds SelectableTextStore,
+    // page-parameterised so it stays right for every visible page in
+    // Continuous mode, not just the current one. ingestNativeTextLayer() is
+    // idempotent (hasResults() short-circuits), so calling it on every hover
+    // is a cheap no-op after the first for that page.
+    overlay->setPointOverTextProvider([this](QPointF viewPt, int page) -> bool {
         if (!m_view || !m_doc || page < 0)
             return false;
         ingestNativeTextLayer(page);
-        const auto &blocks = m_selectableText.blocks(page);
-        if (blocks.empty())
-            return false;
-        const double z = m_view->zoomFactor();
-        const QPointF origin = pageOriginInView(page);
-        for (const auto &b : blocks) {
-            QPolygonF view;
-            view.reserve(b.polygon.size());
-            for (const QPoint &pt : b.polygon) {
-                view << QPointF(origin.x() + pt.x() * z, origin.y() + pt.y() * z);
-            }
-            if (view.isEmpty())
-                continue;
-            if (view.boundingRect().contains(viewPt) &&
-                view.containsPoint(viewPt, Qt::OddEvenFill)) {
+        const QPointF pt = m_view->mapToPage(page, viewPt);
+        for (const auto &b : m_selectableText.blocks(page)) {
+            if (b.polygon.boundingRect().contains(pt.toPoint()) &&
+                QPolygonF(b.polygon).containsPoint(pt, Qt::OddEvenFill))
                 return true;
-            }
         }
         return false;
     });
@@ -1027,24 +678,17 @@ QWidget *PdfDocument::buildRealView(QWidget *parent) {
     overlay->show();
     m_overlay = overlay;
 
-    QObject::connect(view->pageNavigator(), &QPdfPageNavigator::currentPageChanged, overlay,
-                     [overlay](int page) {
-                         if (overlay)
-                             overlay->setPage(page);
-                     });
     // Announce the page change to non-QObject IDocument consumers (Sidebar
-    // page-sync, MainWindow auto-OCR / missing-model hint). Routed through the
-    // notifier because IDocument is not a QObject; this is the same navigator
-    // signal the overlay/text layer already follow, so it fires on keyboard
-    // paging, thumbnail jumps, AND continuous-scroll page crossings.
-    QObject::connect(view->pageNavigator(), &QPdfPageNavigator::currentPageChanged,
-                     &m_pageChangeNotifier, &PageChangeNotifier::notifyPageChanged,
-                     Qt::UniqueConnection);
-    QObject::connect(view->verticalScrollBar(), &QScrollBar::valueChanged, overlay,
-                     QOverload<>::of(&QWidget::update));
-    QObject::connect(view->horizontalScrollBar(), &QScrollBar::valueChanged, overlay,
-                     QOverload<>::of(&QWidget::update));
-    QObject::connect(view, &QPdfView::zoomFactorChanged, overlay,
+    // page-sync, MainWindow auto-OCR / missing-model hint) through the
+    // notifier, because IDocument is not a QObject. Fires on keyboard paging,
+    // thumbnail jumps and scroll page crossings in every mode.
+    QObject::connect(view, &PageView::currentPageChanged, &m_pageChangeNotifier,
+                     &PageChangeNotifier::notifyPageChanged, Qt::UniqueConnection);
+    QObject::connect(view, &PageView::currentPageChanged, overlay, [overlay](int page) {
+        if (overlay)
+            overlay->setPage(page);
+    });
+    QObject::connect(view, &PageView::geometryChanged, overlay,
                      QOverload<>::of(&QWidget::update));
     view->viewport()->installEventFilter(overlay);
 
@@ -1055,63 +699,33 @@ QWidget *PdfDocument::buildRealView(QWidget *parent) {
     // dialog populates the store and the layer wakes up.
     auto *textLayer = new SelectableTextLayer(view->viewport());
     textLayer->setStore(&m_selectableText);
-    textLayer->setDocToView([this, pageOriginInView](QPointF p, int page) {
-        if (!m_view)
-            return p;
-        const double z = m_view->zoomFactor();
-        const QPointF origin = pageOriginInView(page);
-        return QPointF(origin.x() + p.x() * z, origin.y() + p.y() * z);
-    });
-    textLayer->setPageAtView([this, pageOriginInView](QPointF viewPt) -> int {
-        if (!m_view || !m_doc)
-            return -1;
-        const double z = m_view->zoomFactor();
-        const int total = m_doc->pageCount();
-        for (int i = 0; i < total; ++i) {
-            const QPointF origin = pageOriginInView(i);
-            const QSizeF pt = pagePoints(i);
-            const QRectF rect(origin.x(), origin.y(), pt.width() * z, pt.height() * z);
-            if (rect.contains(viewPt))
-                return i;
-        }
-        return m_view->pageNavigator()->currentPage();
-    });
+    textLayer->setDocToView(docToView);
+    textLayer->setPageAtView(pageAtView);
     // Feed the native text layer into the store for the initial page so
-    // selection is live on born-digital docs immediately (find already
-    // works via QPdfSearchModel; this closes the selection gap). Lazy,
-    // per page — see ingestNativeTextLayer().
-    ingestNativeTextLayer(view->pageNavigator()->currentPage());
-    textLayer->setCurrentPage(view->pageNavigator()->currentPage());
+    // selection is live on born-digital docs immediately. Lazy, per page —
+    // see ingestNativeTextLayer().
+    ingestNativeTextLayer(view->currentPage());
+    textLayer->setCurrentPage(view->currentPage());
     textLayer->setGeometry(view->viewport()->rect());
     textLayer->lower(); // sit below annotation overlay in the z-order
     textLayer->show();
     m_textLayer = textLayer;
 
-    QObject::connect(view->pageNavigator(), &QPdfPageNavigator::currentPageChanged, textLayer,
-                     [this, textLayer](int page) {
+    QObject::connect(view, &PageView::currentPageChanged, m_signalContext.get(),
+                     [this](int page) {
                          // Ingest native text for the page the user just
                          // scrolled to before the layer refreshes its
                          // hit-test cache, so selection is ready on arrival.
                          ingestNativeTextLayer(page);
-                         if (textLayer)
-                             textLayer->setCurrentPage(page);
+                         if (m_textLayer)
+                             m_textLayer->setCurrentPage(page);
                      });
-    QObject::connect(view->verticalScrollBar(), &QScrollBar::valueChanged, textLayer,
-                     QOverload<>::of(&QWidget::update));
-    QObject::connect(view->horizontalScrollBar(), &QScrollBar::valueChanged, textLayer,
-                     QOverload<>::of(&QWidget::update));
-    QObject::connect(view, &QPdfView::zoomFactorChanged, textLayer,
+    QObject::connect(view, &PageView::geometryChanged, textLayer,
                      QOverload<>::of(&QWidget::update));
 
     // --- Form overlay ---
     auto *formOverlay = new FormOverlay(view->viewport());
-    formOverlay->setDocumentToView([this, pageOriginInView](QPointF p, int page) {
-        if (!m_view)
-            return p;
-        const double z = m_view->zoomFactor();
-        const QPointF origin = pageOriginInView(page);
-        return QPointF(origin.x() + p.x() * z, origin.y() + p.y() * z);
-    });
+    formOverlay->setDocumentToView(docToView);
     formOverlay->setPageSize([this](int page) -> QSizeF {
         if (!m_doc || page < 0)
             return {};
@@ -1129,125 +743,21 @@ QWidget *PdfDocument::buildRealView(QWidget *parent) {
     formOverlay->hide(); // shown by MainWindow when form-filling is toggled on
     m_formOverlay = formOverlay;
 
-    // Relayout form widgets on scroll / zoom / resize.
-    QObject::connect(view->verticalScrollBar(), &QScrollBar::valueChanged, formOverlay,
-                     &FormOverlay::relayout);
-    QObject::connect(view->horizontalScrollBar(), &QScrollBar::valueChanged, formOverlay,
-                     &FormOverlay::relayout);
-    QObject::connect(view, &QPdfView::zoomFactorChanged, formOverlay, &FormOverlay::relayout);
+    // Relayout form widgets on scroll / zoom / resize / mode switch.
+    QObject::connect(view, &PageView::geometryChanged, formOverlay, &FormOverlay::relayout);
     // When the user edits a widget, write the value back to the editor.
-    QObject::connect(formOverlay, &FormOverlay::fieldValueChanged, view,
+    QObject::connect(formOverlay, &FormOverlay::fieldValueChanged, m_signalContext.get(),
                      [this](int id, const QString &value) { setFormFieldValue(id, value); });
 
-    // QPdfView has no two-up mode, so host it and a custom TwoPageView in a
-    // QStackedWidget. Single and Continuous keep driving the QPdfView (index
-    // 0), unchanged; Two-Pages mode shows the TwoPageView (index 1). The zoom
-    // factor is SHARED — TwoPageView follows QPdfView::zoomFactorChanged — so
-    // the same zoom % means the same page size in all three modes.
-    auto *stack = new QStackedWidget(parent);
-    stack->addWidget(view); // index 0: Single / Continuous
-
-    auto *twoPageView = new TwoPageView(stack);
-    twoPageView->setDocument(m_doc.get());
-    twoPageView->setZoomFactor(view->zoomFactor());
-    stack->addWidget(twoPageView); // index 1: Two-Pages
-    // A literal Custom/Actual zoom (a % the user chose) is pushed into
-    // twoPageView EXPLICITLY by applyZoomFactor() below, not mirrored via
-    // QPdfView::zoomFactorChanged — that signal only fires when the
-    // property's NUMERIC VALUE changes, and it does not when switching
-    // FROM a fit mode whose last-computed value happens to already equal
-    // the new literal factor (e.g. Actual Size right after Fit Page had
-    // already settled at exactly 1.0 because the page fully fit the
-    // viewport): the mode's MEANING changed (dynamic fit -> a value that
-    // must now stay fixed and mode-stable) even though the number didn't,
-    // and a property-changed signal can't see that. FitInView/FitToWidth
-    // zoom is never mirrored here at all — see applyViewMode()'s TwoPages
-    // case, which computes the spread's own fit instead of reusing a
-    // number computed for a single page.
-    // Re-lay-out the spreads whenever the document's page graph changes: an
-    // in-place reload after a page op (rotate / delete / insert / move / crop,
-    // revert, recover) changes pageCount / page sizes, and a deferred/async open
-    // reaches Ready after createView. Without these the cached spreads would keep
-    // drawing the pre-change layout while the user sits in Two-Pages mode.
-    QObject::connect(m_doc.get(), &QPdfDocument::pageCountChanged, twoPageView,
-                     [twoPageView]() {
-                         if (twoPageView)
-                             twoPageView->relayout();
-                     });
-    QObject::connect(m_doc.get(), &QPdfDocument::statusChanged, twoPageView,
-                     [twoPageView](QPdfDocument::Status) {
-                         if (twoPageView)
-                             twoPageView->relayout();
-                     });
-    // Track the visible spread as the user free-scrolls the TwoPageView so the
-    // current-page indicator (sidebar highlight, driven by currentPage()) stays
-    // live in Two-Pages mode instead of freezing on the first spread. We only
-    // record the value — we must NOT scroll the view back or re-navigate, which
-    // would create a feedback loop.
-    QObject::connect(twoPageView, &TwoPageView::currentPageChanged, m_doc.get(),
-                     [this](int leadingPage) { m_twoPageCurrentPage = leadingPage; });
-    m_viewStack = stack;
-    m_twoPageView = twoPageView;
-
-    // Apply the current mode now that both surfaces exist (Continuous by
-    // default → shows the QPdfView).
-    applyViewMode();
-
-    return stack;
-}
-
-// static
-void PdfDocument::applyViewPalette(QPdfView *view) {
-    if (!view)
-        return;
-    QPalette pal = view->palette();
-    // QPdfView paints the canvas surrounding a page that doesn't fill the
-    // viewport using QPalette::Dark. Pin it to documentSurroundColor()
-    // (util/DocumentSurroundColor.h) — the shared rule TwoPageView also
-    // uses (TwoPageView.cpp) — so this can never independently drift from
-    // it, and so the reported "grey that's too light in dark mode" (::Dark
-    // resolving lighter than ::Base in Trailer's synthesized dark palette)
-    // self-heals to match ImageDocument's QPalette::Base surround
-    // (ImageAdapter.cpp) exactly, while the light-mode canvas — already
-    // correct, and relied on by uat_vwr_079_zoomReadoutMatchesRenderScale's
-    // page-vs-canvas contrast measurement — is untouched. See that header's
-    // comment for why ImageDocument itself is NOT switched to this helper.
-    // Recomputed here (not just at construction, from buildRealView) because
-    // setPalette() pins the role: Qt's QEvent::PaletteChange cascade on a
-    // live theme flip skips any role a widget explicitly set, so a stale pin
-    // would survive a theme change unless refreshViewPalette() (below)
-    // re-derives it and calls back in here.
-    //
-    // Read from QApplication::palette(), NOT view->palette() — a widget's
-    // OWN resolved palette updates only once Qt delivers the (POSTED, not
-    // sent) QEvent::PaletteChange for a QApplication::setPalette /
-    // QStyleHints::setColorScheme change, so reading view->palette() here
-    // (called synchronously from Application::applyTheme, in the same call
-    // stack as the scheme change, before any event-loop turn) can observe a
-    // STALE palette. QApplication::palette() itself updates synchronously,
-    // so it is the reliable, race-free source — verified empirically (a
-    // standalone probe showed QApplication::palette() reflects a new
-    // setPalette() immediately while a widget's own .palette() lags until
-    // processEvents()).
-    pal.setColor(QPalette::Dark, documentSurroundColor(QApplication::palette()));
-    // QPdfView paints search matches using the palette's Highlight role.
-    // Override to a translucent yellow so matches look like a marker-pen
-    // highlighter instead of a system selection. (Qt versions that ignore
-    // the role for PDF render fall back gracefully — the change is
-    // harmless.) Theme-independent by design (a highlighter colour, not a
-    // surround colour), so re-setting it on every refresh is harmless too.
-    pal.setColor(QPalette::Highlight, QColor(255, 235, 50, 160));
-    pal.setColor(QPalette::HighlightedText, Qt::black);
-    view->setPalette(pal);
+    return view;
 }
 
 void PdfDocument::refreshViewPalette() {
-    // TwoPageView needs no call here — it reads QPalette::Base straight off
-    // its viewport on every paint (TwoPageView.cpp), so Qt's own palette-
-    // change cascade already keeps it correct with no pinned role to go
-    // stale.
+    // The page view reads its surround colour from its own palette on every
+    // paint (documentSurroundColor), so Qt's palette-change cascade keeps it
+    // right with no pinned role to refresh.
     if (m_view)
-        applyViewPalette(m_view);
+        m_view->viewport()->update();
 }
 
 void PdfDocument::setAnnotationTool(AnnotationTool tool) {
@@ -1271,82 +781,29 @@ void PdfDocument::setPendingSignaturePath(const QString &path) {
 }
 
 void PdfDocument::applyViewMode() {
-    if (!m_view) {
+    if (!m_view)
         return;
-    }
     switch (m_viewMode) {
     case ViewMode::SinglePage:
-        m_view->setPageMode(QPdfView::PageMode::SinglePage);
-        if (m_viewStack && m_view)
-            m_viewStack->setCurrentWidget(m_view);
+        m_view->setPageMode(PageView::PageMode::SinglePage);
         break;
     case ViewMode::TwoPages:
-        // Two-up (facing) layout has no QPdfView::PageMode, so it renders
-        // through the custom TwoPageView. Swap the stack to it.
-        //
-        // Zoom: a literal Custom/Actual zoom (a % the user chose, or "Actual
-        // Size") must mean the same physical page size in every mode, so it
-        // carries over unchanged. A FIT zoom mode is
-        // different: QPdfView's FitInView/FitToWidth factor is computed for a
-        // SINGLE page, and blindly applying that same number to a two-page
-        // spread overflows the viewport by roughly a whole page — the real
-        // dogfooding bug (entering Two-Pages from Single Page + Fit Page
-        // spilled page 1 half off-screen and populated a scrollbar the user
-        // never asked for). A fit mode instead recomputes its OWN fit for the
-        // spread here, exactly like zoomFitPage()/zoomFitWidth() already do
-        // when invoked directly while already in this mode — "fit" means "fit
-        // what's actually on screen," not "reuse a number computed for a
-        // different layout." If the stack isn't built yet (createView not
-        // run) there is nothing to switch.
-        //
-        // Order matters here: QStackedWidget only lays out (resizes) the
-        // page that is actually CURRENT — a hidden page keeps whatever
-        // stale/default geometry it had (e.g. its never-shown construction-
-        // time viewport size), so computing fitPageZoom()/fitWidthZoom()
-        // BEFORE the swap would fit against a bogus tiny viewport and
-        // produce a wildly wrong zoom (the near-zero-zoom variant of the
-        // same spillage-class bug — everything shrinks to fit an 84x14
-        // viewport instead of the real one). setCurrentWidget() first makes
-        // TwoPageView's real geometry current synchronously, so the fit
-        // below measures the viewport the user is actually looking at.
-        if (m_viewStack && m_twoPageView)
-            m_viewStack->setCurrentWidget(m_twoPageView);
-        if (m_twoPageView && m_view) {
-            switch (zoomMode()) {
-            case ZoomMode::FitInView:
-                m_twoPageView->setZoomFactor(m_twoPageView->fitPageZoom());
-                break;
-            case ZoomMode::FitToWidth:
-                m_twoPageView->setZoomFactor(m_twoPageView->fitWidthZoom());
-                break;
-            case ZoomMode::Custom:
-            case ZoomMode::Actual:
-                m_twoPageView->setZoomFactor(m_view->zoomFactor());
-                break;
-            }
-        }
+        m_view->setPageMode(PageView::PageMode::TwoPages);
         break;
     case ViewMode::Continuous:
-        m_view->setPageMode(QPdfView::PageMode::MultiPage);
-        if (m_viewStack && m_view)
-            m_viewStack->setCurrentWidget(m_view);
+        m_view->setPageMode(PageView::PageMode::Continuous);
         break;
     }
+    // A fit mode re-fits what is now on screen (a spread is wider than a
+    // page); a literal zoom keeps its value, so 150 % means the same page
+    // size in every mode. PageView does both on its own relayout.
 }
 
 void PdfDocument::setViewMode(ViewMode mode) {
-    if (mode == m_viewMode) {
+    if (mode == m_viewMode)
         return; // nothing moved; re-navigating would be a redundant jump.
-    }
-    // Real dogfooding bug: switching modes (Cmd-1/2/3) used to leave the
-    // NEW surface sitting at its own default scroll position (page 1 for a
-    // freshly-shown QPdfView / TwoPageView) while the document model — and
-    // the sidebar reading currentPage() off it — kept reporting the page the
-    // user was actually on. The model was right and the view was wrong,
-    // which is its own lying-UI bug independent of the jump itself. Capture
-    // the page BEFORE swapping surfaces and explicitly re-navigate the new
-    // one to it, through the same goToPage() every other page-change uses,
-    // so the model and the view can never disagree after a mode switch.
+    // The page the user is on survives the switch: the model and the view
+    // must never disagree about it afterwards.
     const int fromPage = currentPage();
     m_viewMode = mode;
     applyViewMode();
@@ -1354,25 +811,11 @@ void PdfDocument::setViewMode(ViewMode mode) {
 }
 
 void PdfDocument::applyZoomFactor(double factor) {
-    if (!m_view) {
+    if (!m_view)
         return;
-    }
     const double clamped = std::clamp(factor, kZoomMin, kZoomMax);
-    m_view->setZoomMode(QPdfView::ZoomMode::Custom);
+    m_view->setZoomMode(PageView::ZoomMode::Custom);
     m_view->setZoomFactor(clamped);
-    QScrollBar *hbar = m_view->horizontalScrollBar();
-    hbar->setValue((hbar->minimum() + hbar->maximum()) / 2);
-    // Push the literal zoom into the two-page surface explicitly (see the
-    // rationale at the zoomFactorChanged-removal note in createView()) —
-    // this is the canonical Custom/Actual zoom path shared by zoomIn/
-    // zoomOut/zoomActual/applyZoomState, so it is the single place that
-    // needs to know about TwoPageView. Only while Two-Pages is the active
-    // mode: applyViewMode() already does its own fresh Custom/Actual push
-    // on every entry into that mode, so syncing here while some OTHER mode
-    // is active would just be a wasted relayout() on a hidden widget for
-    // every zoom action in Single/Continuous mode.
-    if (m_twoPageView && m_viewMode == ViewMode::TwoPages)
-        m_twoPageView->setZoomFactor(clamped);
 }
 
 void PdfDocument::zoomIn() {
@@ -1392,29 +835,13 @@ void PdfDocument::zoomActual() {
 }
 
 void PdfDocument::zoomFitWidth() {
-    if (!m_view)
-        return;
-    // Two-Pages mode renders through the custom TwoPageView, whose fit must
-    // account for a full facing spread (page1 + gutter + page2) — QPdfView's
-    // per-page FitToWidth would overflow the viewport by a whole page. Route to
-    // the spread-aware fit and apply it through the shared zoom path so the
-    // zoom-% readout stays truthful; QPdfView keeps its own fit for the other
-    // two modes, so the visible surface actually fits in every mode.
-    if (m_viewMode == ViewMode::TwoPages && m_twoPageView) {
-        applyZoomFactor(m_twoPageView->fitWidthZoom());
-        return;
-    }
-    m_view->setZoomMode(QPdfView::ZoomMode::FitToWidth);
+    if (m_view)
+        m_view->setZoomMode(PageView::ZoomMode::FitToWidth);
 }
 
 void PdfDocument::zoomFitPage() {
-    if (!m_view)
-        return;
-    if (m_viewMode == ViewMode::TwoPages && m_twoPageView) {
-        applyZoomFactor(m_twoPageView->fitPageZoom());
-        return;
-    }
-    m_view->setZoomMode(QPdfView::ZoomMode::FitInView);
+    if (m_view)
+        m_view->setZoomMode(PageView::ZoomMode::FitInView);
 }
 
 QSize PdfDocument::contentSizeHint() const {
@@ -1426,13 +853,15 @@ QSize PdfDocument::contentSizeHint() const {
     const QSizeF pts = pagePoints(0);
     if (pts.isEmpty())
         return {};
-    // QPdfView maps 1 PDF point to 1 logical pixel at zoom 1.0, so
-    // the natural display size in CSS pixels is just the point size.
-    return QSize(static_cast<int>(std::ceil(pts.width())),
-                 static_cast<int>(std::ceil(pts.height())));
+    // At 100 % the view shows a point as logicalDpi / 72 logical pixels
+    // (PageView::pixelsPerPoint), so the page's natural size follows it.
+    const QScreen *screen = QGuiApplication::primaryScreen();
+    const double dpiScale = screen ? screen->logicalDotsPerInchY() / 72.0 : 1.0;
+    return QSize(static_cast<int>(std::ceil(pts.width() * dpiScale)),
+                 static_cast<int>(std::ceil(pts.height() * dpiScale)));
 }
 
-void PdfDocument::applyInitialFitZoom(QPdfView *view) {
+void PdfDocument::applyInitialFitZoom(PageView *view) {
     if (!view || !m_doc || m_doc->pageCount() <= 0)
         return;
     if (m_initialZoomApplied)
@@ -1449,20 +878,12 @@ void PdfDocument::applyInitialFitZoom(QPdfView *view) {
         return;
     }
     m_initialZoomApplied = true;
-    const QMargins m = view->documentMargins();
-    const double availW = std::max(1, vp.width() - m.left() - m.right());
-    const double availH = std::max(1, vp.height() - m.top() - m.bottom());
-    const double scaleW = availW / pagePts.width();
-    const double scaleH = availH / pagePts.height();
-    const double fit = std::min(scaleW, scaleH);
-    if (fit >= 1.0) {
-        // Doc already fits at 100% — leave it at actual size rather
-        // than upscaling. zoomFactor was already set to 1.0 above.
+    // Doc already fits at 100% — leave it at actual size rather than
+    // upscaling. Otherwise FitInView, so a later window resize re-fits
+    // without the user having to press ⌘9 again.
+    if (view->fitPageZoom() >= 1.0)
         return;
-    }
-    // Use FitInView so a later window resize re-fits without the user
-    // having to hit ⌘0 again. zoomFitPage() picks the same mode.
-    view->setZoomMode(QPdfView::ZoomMode::FitInView);
+    view->setZoomMode(PageView::ZoomMode::FitInView);
 }
 
 void PdfDocument::triggerInitialZoomForTest() {
@@ -1474,31 +895,22 @@ ZoomMode PdfDocument::zoomMode() const {
     if (!m_view)
         return ZoomMode::Custom;
     switch (m_view->zoomMode()) {
-    case QPdfView::ZoomMode::FitInView:
+    case PageView::ZoomMode::FitInView:
         return ZoomMode::FitInView;
-    case QPdfView::ZoomMode::FitToWidth:
+    case PageView::ZoomMode::FitToWidth:
         return ZoomMode::FitToWidth;
-    case QPdfView::ZoomMode::Custom:
+    case PageView::ZoomMode::Custom:
         break;
     }
-    // QPdfView treats "actual size" as a custom zoom of 1.0. We report
-    // it separately so the persistence layer can preserve the user's
-    // intent (⌘0 vs an exact 100% custom factor) — they're identical
-    // mechanically but the user thinks of them differently.
+    // "Actual size" is a custom zoom of 1.0. We report it separately so the
+    // persistence layer can preserve the user's intent (⌘0 vs an exact 100%
+    // custom factor) — identical mechanically, different to the user.
     if (qFuzzyCompare(m_view->zoomFactor(), 1.0))
         return ZoomMode::Actual;
     return ZoomMode::Custom;
 }
 
 double PdfDocument::zoomFactor() const {
-    // In Two-Pages mode the visible surface is the custom TwoPageView, which
-    // — for a FIT zoom mode — runs an independently-computed spread fit that
-    // can diverge from QPdfView's single-page fit (see applyViewMode()).
-    // Read the readout from whichever surface is actually on screen so the
-    // number can never lie about the painted scale (mirrors currentPage()'s
-    // existing per-mode branch just below).
-    if (m_viewMode == ViewMode::TwoPages && m_twoPageView)
-        return m_twoPageView->zoomFactor();
     return m_view ? m_view->zoomFactor() : 1.0;
 }
 
@@ -1525,10 +937,10 @@ void PdfDocument::applyZoomState(ZoomMode mode, double factor) {
     m_initialZoomApplied = true;
     switch (mode) {
     case ZoomMode::FitInView:
-        m_view->setZoomMode(QPdfView::ZoomMode::FitInView);
+        m_view->setZoomMode(PageView::ZoomMode::FitInView);
         return;
     case ZoomMode::FitToWidth:
-        m_view->setZoomMode(QPdfView::ZoomMode::FitToWidth);
+        m_view->setZoomMode(PageView::ZoomMode::FitToWidth);
         return;
     case ZoomMode::Actual:
         applyZoomFactor(1.0);
@@ -1572,25 +984,15 @@ QImage PdfDocument::renderPageForOcr(int pageIndex) const {
         return {};
     const int w = std::max(1, static_cast<int>(pagePts.width() / 72.0 * kOcrRenderDpi));
     const int h = std::max(1, static_cast<int>(pagePts.height() / 72.0 * kOcrRenderDpi));
-    QImage rendered = m_doc->render(pageIndex, QSize(w, h));
-    if (rendered.isNull())
-        return rendered;
-    // Background-flatten so the OCR detector sees a white-paper
-    // colour rather than transparent pixels (which the detector reads
-    // as "outside the document").
-    QImage canvas(rendered.size(), QImage::Format_ARGB32_Premultiplied);
-    canvas.fill(Qt::white);
-    QPainter painter(&canvas);
-    painter.drawImage(0, 0, rendered);
-    painter.end();
-    return canvas;
+    // The engine renders on opaque white paper, which is what the OCR
+    // detector needs (it reads transparency as "outside the document").
+    return m_doc->render(pageIndex, QSize(w, h));
 }
 
 QSizeF PdfDocument::pageSizeHint(int pageIndex) const {
     // Cheap page-geometry probe used by the sidebar to size each
     // thumbnail row by aspect. Mirrors the validity/bounds guards in
-    // renderThumbnail but does no rendering — QPdfDocument::pagePointSize
-    // returns the /CropBox (falling back to /MediaBox) dimensions.
+    // renderThumbnail but does no rendering: the sizes were read at open.
     if (!m_valid || !m_doc || pageIndex < 0 || pageIndex >= m_doc->pageCount()) {
         return {};
     }
@@ -1617,9 +1019,8 @@ bool PdfDocument::pageHasText(int page) const {
         return false;
     // Real per-page probe (not the coarse hasTextLayer() stub): a born-
     // digital page yields a non-empty extraction, an image-only scan
-    // yields an empty string. m_doc is non-const through the unique_ptr
-    // even in a const method, mirroring renderPageForOcr().
-    return !m_doc->getAllText(page).text().trimmed().isEmpty();
+    // yields an empty string.
+    return !m_doc->pageText(page).trimmed().isEmpty();
 }
 
 void PdfDocument::ingestNativeTextLayer(int page) {
@@ -1630,56 +1031,25 @@ void PdfDocument::ingestNativeTextLayer(int page) {
     // the "already populated" guard.
     if (m_selectableText.hasResults(page))
         return;
-    const QPdfSelection all = m_doc->getAllText(page);
-    if (!all.isValid())
-        return;
-    const QString pageText = all.text();
-    if (pageText.trimmed().isEmpty())
-        return;
-
-    // Build line-level TextBlocks. Qt PDF exposes glyph-level bounds via
-    // getAllText().bounds(), but the SelectableTextLayer selects whole
-    // blocks and joins them with '\n', so line granularity matches its
-    // UX (a drag snaps to lines, exactly like the OCR path's regions).
-    // We walk the page string, split it into lines on CR/LF, and re-
-    // query getSelectionAtIndex() for each line's clean text + point-
-    // space bounding rectangle. Point space is what the layer's
-    // docToView() callback expects (it multiplies by the zoom factor;
-    // see the setDocToView() wiring in createView()).
+    // Line-level TextBlocks: SelectableTextLayer selects whole blocks and
+    // joins them with '\n', so line granularity matches its UX (a drag snaps
+    // to lines, exactly like the OCR path's regions). One engine pass over
+    // the page: its text split on CR/LF, each line with the hull of its
+    // character rectangles, in points (what the layer's docToView expects).
+    QString pageText;
     std::vector<OcrEngine::TextBlock> blocks;
-    const int n = static_cast<int>(pageText.size());
-    int i = 0;
-    while (i < n) {
-        const QChar c = pageText.at(i);
-        if (c == QLatin1Char('\r') || c == QLatin1Char('\n')) {
-            ++i;
-            continue;
-        }
-        const int start = i;
-        while (i < n && pageText.at(i) != QLatin1Char('\r') &&
-               pageText.at(i) != QLatin1Char('\n')) {
-            ++i;
-        }
-        const int len = i - start;
-        if (len <= 0)
-            continue;
-        const QPdfSelection line = m_doc->getSelectionAtIndex(page, start, len);
-        if (!line.isValid())
-            continue;
-        const QString lineText = line.text();
-        if (lineText.trimmed().isEmpty())
-            continue;
-        const QRectF r = line.boundingRectangle();
-        if (r.isEmpty())
-            continue;
+    for (const PdfiumDocument::TextLine &line : m_doc->textLines(page)) {
+        const QRectF &r = line.rect;
         OcrEngine::TextBlock b;
-        b.text = lineText;
+        b.text = line.text;
         b.polygon = QPolygon({QPoint(qRound(r.left()), qRound(r.top())),
                               QPoint(qRound(r.right()), qRound(r.top())),
                               QPoint(qRound(r.right()), qRound(r.bottom())),
                               QPoint(qRound(r.left()), qRound(r.bottom()))});
         // Native layer is exact, not a probabilistic OCR read.
         b.confidence = 1.0f;
+        pageText += line.text;
+        pageText += QLatin1Char('\n');
         blocks.push_back(std::move(b));
     }
     if (blocks.empty())
@@ -1708,229 +1078,155 @@ QImage PdfDocument::renderThumbnail(int pageIndex, QSize targetSize) {
         h = targetSize.height();
         w = static_cast<int>(h * aspect);
     }
-    QImage rendered = m_doc->render(pageIndex, QSize(w, h));
-    if (rendered.isNull())
-        return rendered;
-    // Many PDFs draw their content (text, vector ink) with no
-    // explicit page background, leaving the rendered QImage with
-    // transparent regions where paper would be. In dark mode the
-    // sidebar's dock background shows through and the page reads
-    // as floating black text on dark grey — unrecognisable. Force
-    // an opaque white backdrop. PDFs that DO paint a background
-    // colour just paint over it, no harm done.
-    QImage canvas(rendered.size(), QImage::Format_ARGB32_Premultiplied);
-    canvas.fill(Qt::white);
-    QPainter painter(&canvas);
-    painter.drawImage(0, 0, rendered);
-    painter.end();
-    return canvas;
+    // Opaque white paper: many PDFs paint no page background, and in dark
+    // mode a transparent page would read as black text on dark grey.
+    return m_doc->render(pageIndex, QSize(w, h));
 }
 
 int PdfDocument::currentPage() const {
-    if (!m_view)
-        return 0;
-    // In Two-Pages mode the QPdfView is hidden and its navigator only moves on
-    // explicit goToPage(); free-scrolling the custom TwoPageView doesn't touch
-    // it. Return the leading page the TwoPageView reports for the top-most
-    // visible spread so the current-page indicator tracks the scroll position.
-    if (m_viewMode == ViewMode::TwoPages && m_twoPageView)
-        return m_twoPageCurrentPage;
-    return m_view->pageNavigator()->currentPage();
+    return m_view ? m_view->currentPage() : 0;
 }
 
 void PdfDocument::goToPage(int pageIndex) {
-    if (!m_view || pageIndex < 0 || pageIndex >= pageCount()) {
+    if (!m_view || pageIndex < 0 || pageIndex >= pageCount())
         return;
-    }
-    m_view->pageNavigator()->jump(pageIndex, QPointF{}, m_view->zoomFactor());
-    // In Two-Pages mode the QPdfView is hidden, so also scroll the visible
-    // TwoPageView to the spread holding this page — otherwise Previous/Next Page
-    // and thumbnail-click navigation would silently move only the hidden view
-    // (an inert control). The scroll fires TwoPageView::currentPageChanged,
-    // which updates m_twoPageCurrentPage — the value currentPage() reports in
-    // this mode — so the current-page indicator stays in sync. (The
-    // pageNavigator jump above keeps the hidden QPdfView consistent for when the
-    // user switches back to Single/Continuous.)
-    if (m_viewMode == ViewMode::TwoPages && m_twoPageView) {
-        m_twoPageView->scrollToPage(pageIndex);
-    }
+    m_view->goToPage(pageIndex);
 }
 
 int PdfDocument::nextPageIndex() const {
-    // In Two-Pages mode Next Page must advance by a whole SPREAD relative to the
-    // currently-visible one, not by one page: currentPage()+1 lands on the right
-    // page of the same spread, which scrollToPage() maps straight back to that
-    // spread, so per-page stepping would stick. Ask the layout for the next
-    // spread's leading page instead. Single/Continuous keep single-page steps.
-    if (m_viewMode == ViewMode::TwoPages && m_twoPageView)
-        return m_twoPageView->leadingPageOfNextSpread(currentPage());
-    return currentPage() + 1;
+    // In Two-Pages mode Next Page advances by a whole spread (the view knows
+    // the spreads); Single and Continuous step one page.
+    return m_view ? m_view->nextPageIndex() : currentPage() + 1;
 }
 
 int PdfDocument::previousPageIndex() const {
-    if (m_viewMode == ViewMode::TwoPages && m_twoPageView)
-        return m_twoPageView->leadingPageOfPrevSpread(currentPage());
-    return currentPage() - 1;
+    return m_view ? m_view->previousPageIndex() : currentPage() - 1;
 }
 
 void PdfDocument::setSearchQuery(const QString &query) {
-    if (!m_valid) {
+    if (!m_valid)
         return;
-    }
-    if (!m_searchModel) {
-        m_searchModel = std::make_unique<QPdfSearchModel>();
-        m_searchModel->setDocument(m_doc.get());
-        // setSearchString dispatches the actual search to a worker
-        // thread — rowCount() is still 0 when this function returns.
-        // Without this hook, the synchronous
-        // setCurrentSearchResultIndex call below runs before any
-        // matches exist, so the view never highlights the first hit
-        // even when the model eventually populates. That's the
-        // "Find found nothing" bug on OCR'd PDFs.
-        //
-        // Using the search model as the context so the lambda is
-        // torn down automatically with it. PdfDocument itself isn't a
-        // QObject so we can't bind to a member slot directly.
-        QObject::connect(m_searchModel.get(), &QAbstractItemModel::rowsInserted,
-                         m_searchModel.get(),
-                         [this](const QModelIndex &, int, int) { onSearchResultsPopulated(); });
-    }
-    m_searchModel->setSearchString(query);
-    if (query.isEmpty()) {
-        m_currentResult = -1;
-        m_seedPending = false;
-        m_provisionalSeedIndex = -1;
-    } else {
-        // Capture where the reader is now; the position-aware seed is the
-        // first match at/after this page. The actual index is computed once
-        // the model has rows, either synchronously just below (cached
-        // results) or from onSearchResultsPopulated as the async search
-        // streams matches in.
+    m_searchQuery = query;
+    m_currentResult = -1;
+    m_seedPending = false;
+    if (!query.isEmpty()) {
+        // Where the reader is now: the first match at/after this page becomes
+        // current once it streams in (onSearchHits).
         m_seedFromPage = currentPage();
         m_seedPending = true;
-        m_provisionalSeedIndex = -1;
-        m_currentResult = 0; // placeholder until the seed is computed
     }
-    if (m_view) {
-        m_view->setSearchModel(m_searchModel.get());
-        // Clear the view's current index so a late rowsInserted from
-        // the *previous* query can't be mistaken for in-flight user
-        // navigation by the onSearchResultsPopulated guard.
-        m_view->setCurrentSearchResultIndex(-1);
-        // Best-effort synchronous seed for the cached-results case. The
-        // async rowsInserted signal handles the common "search still
-        // running" path. Either way the seed is position-aware, not a
-        // stale index 0.
-        if (m_seedPending && m_searchModel->rowCount({}) > 0) {
-            const int seed = firstResultIndexAtOrAfter(m_seedFromPage);
-            m_currentResult = seed;
-            m_provisionalSeedIndex = seed;
-            applySearchResultIndex(seed);
-        }
-    }
-    // Push the (possibly empty) match list to the overlay so an
-    // empty / cleared query removes stale yellow highlights from a
-    // previous search.
-    refreshSearchHighlights();
+    startSearch();
 }
 
-void PdfDocument::onSearchResultsPopulated() {
-    if (!m_view || !m_searchModel)
+void PdfDocument::startSearch() {
+    if (m_searchCancel)
+        m_searchCancel->store(true);
+    m_searchContext = std::make_unique<QObject>();
+    m_searchHits.clear();
+    refreshSearchHighlights();
+    if (m_searchQuery.isEmpty() || !m_doc)
         return;
-    if (m_searchModel->rowCount({}) <= 0)
-        return;
-    // No seed to settle (query cleared, or the seed already froze on user
-    // navigation): just keep the overlay highlights in sync with the
-    // growing model.
-    if (!m_seedPending) {
-        refreshSearchHighlights();
-        return;
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    m_searchCancel = cancel;
+    const std::shared_ptr<PdfiumDocument> doc = m_doc;
+    const QString query = m_searchQuery;
+    const QPointer<QObject> context(m_searchContext.get());
+    // Off the GUI thread, page by page in order, posting each batch of
+    // matches as it is found so the first hits show while the rest of a
+    // long document is still being searched.
+    (void)QtConcurrent::run([this, doc, query, cancel, context]() {
+        std::vector<SearchHit> batch;
+        const int n = doc->pageCount();
+        auto post = [&]() {
+            if (batch.empty() || cancel->load())
+                return;
+            QCoreApplication *app = QCoreApplication::instance();
+            if (!app)
+                return;
+            QMetaObject::invokeMethod(
+                app,
+                [this, context, hits = std::move(batch)]() mutable {
+                    // The context dies with the search (restart, clear,
+                    // close), so a stale batch is dropped here.
+                    if (context)
+                        onSearchHits(std::move(hits));
+                },
+                Qt::QueuedConnection);
+            batch.clear();
+        };
+        for (int p = 0; p < n && !cancel->load(); ++p) {
+            // Background: the pages on screen and the GUI thread go first.
+            for (auto &rects : doc->search(p, query, PdfiumDocument::Priority::Background))
+                batch.push_back({p, std::move(rects)});
+            if ((p + 1) % kSearchBatchPages == 0)
+                post();
+        }
+        post();
+    });
+}
+
+void PdfDocument::onSearchHits(std::vector<SearchHit> hits) {
+    for (auto &h : hits)
+        m_searchHits.push_back(std::move(h));
+    if (m_seedPending) {
+        // Re-seed against the larger result set: as hits stream in page
+        // order, this converges on the first match at/after the reader's
+        // page once that page is searched. User navigation (findNext /
+        // findPrevious) clears m_seedPending and freezes their choice.
+        const int seed = firstResultIndexAtOrAfter(m_seedFromPage);
+        const bool settled = m_searchHits[static_cast<size_t>(seed)].page >= m_seedFromPage;
+        if (seed != m_currentResult) {
+            m_currentResult = seed;
+            applySearchResultIndex(seed);
+        }
+        if (settled)
+            m_seedPending = false;
     }
-    // Distinguish a provisional seed WE pushed from genuine user
-    // navigation. The raw ">= 0" test can't tell them apart: this handler
-    // fires on every rowsInserted, and computing the seed against a
-    // *partially* populated model can wrap to index 0 before the
-    // current-page rows arrive — a ">= 0" guard would then freeze that
-    // provisional index for the rest of the populate. If the view's
-    // index differs from our last provisional push, the user drove
-    // findNext/findPrevious mid-populate: freeze and respect it.
-    const int viewIdx = m_view->currentSearchResultIndex();
-    if (viewIdx >= 0 && viewIdx != m_provisionalSeedIndex) {
-        m_seedPending = false;
-        refreshSearchHighlights();
-        return;
-    }
-    // Re-seed against the now-larger model. As rows stream in page order,
-    // firstResultIndexAtOrAfter converges on the true at/after-page match
-    // once the current-page (or later) rows land, overwriting any earlier
-    // provisional wrap-to-0.
-    const int seed = firstResultIndexAtOrAfter(m_seedFromPage);
-    m_currentResult = seed;
-    m_provisionalSeedIndex = seed;
-    applySearchResultIndex(seed);
     refreshSearchHighlights();
 }
 
 int PdfDocument::firstResultIndexAtOrAfter(int page) const {
-    if (!m_searchModel)
-        return 0;
-    const int total = m_searchModel->rowCount({});
-    if (total <= 0)
-        return 0;
+    const int total = static_cast<int>(m_searchHits.size());
     for (int i = 0; i < total; ++i) {
-        // Results come back ordered by page (same Page role
-        // pagesWithSearchMatches walks), so the first row with page >=
-        // the target is both the first at/after page and the first
-        // reading-order match on that page.
-        const QModelIndex idx = m_searchModel->index(i, 0);
-        const int p = idx.data(static_cast<int>(QPdfSearchModel::Role::Page)).toInt();
-        if (p >= page)
+        if (m_searchHits[static_cast<size_t>(i)].page >= page)
             return i;
     }
     // Nothing at/after the page — wrap to the first match in the document.
     return 0;
 }
 
+void PdfDocument::ensureOutlineModel() const {
+    if (m_outlineModel || !m_valid || !m_doc)
+        return;
+    m_outlineModel = std::make_unique<QStandardItemModel>();
+    std::function<void(QStandardItem *, const std::vector<PdfiumDocument::OutlineNode> &)> add =
+        [&](QStandardItem *parent, const std::vector<PdfiumDocument::OutlineNode> &nodes) {
+            for (const auto &node : nodes) {
+                auto *item = new QStandardItem(node.title);
+                item->setEditable(false);
+                item->setData(node.page, kOutlinePageRole);
+                parent->appendRow(item);
+                add(item, node.children);
+            }
+        };
+    add(m_outlineModel->invisibleRootItem(), m_doc->outline());
+}
+
 QAbstractItemModel *PdfDocument::outlineModel() {
-    if (!m_valid || !m_doc)
-        return nullptr;
-    if (!m_bookmarkModel) {
-        m_bookmarkModel = std::make_unique<QPdfBookmarkModel>();
-        m_bookmarkModel->setDocument(m_doc.get());
-    }
-    if (!m_outlineProxy) {
-        m_outlineProxy = std::make_unique<OutlineProxyModel>();
-        m_outlineProxy->setSourceModel(m_bookmarkModel.get());
-    }
-    return m_outlineProxy.get();
+    ensureOutlineModel();
+    return m_outlineModel.get();
 }
 
 bool PdfDocument::hasOutline() const {
-    if (!m_valid || !m_doc)
-        return false;
-    // Construct the model lazily on the pre-check too so MainWindow
-    // can drive the Sidebar picker's enabled-state without forcing a
-    // separate tree walk.
-    if (!m_bookmarkModel) {
-        m_bookmarkModel = std::make_unique<QPdfBookmarkModel>();
-        m_bookmarkModel->setDocument(m_doc.get());
-    }
-    return m_bookmarkModel->rowCount({}) > 0;
+    ensureOutlineModel();
+    return m_outlineModel && m_outlineModel->rowCount() > 0;
 }
 
 void PdfDocument::goToOutlineEntry(const QModelIndex &index) {
     if (!m_valid || !m_view || !index.isValid())
         return;
-    if (!m_bookmarkModel)
-        return;
-    // The index may be either a proxy index (from the Sidebar's
-    // QTreeView attached to outlineModel() ) or a source index. Read
-    // the page role through the index itself — QIdentityProxyModel
-    // passes non-DisplayRole queries straight through, so either
-    // works.
-    const QVariant pageVar = index.data(static_cast<int>(QPdfBookmarkModel::Role::Page));
     bool ok = false;
-    const int page = pageVar.toInt(&ok);
+    const int page = index.data(kOutlinePageRole).toInt(&ok);
     if (!ok || page < 0 || page >= pageCount())
         return;
     goToPage(page);
@@ -1940,85 +1236,57 @@ void PdfDocument::refreshSearchHighlights() {
     if (!m_overlay)
         return;
     std::vector<AnnotationOverlay::SearchHighlight> highlights;
-    if (m_searchModel) {
-        const int n = m_searchModel->rowCount({});
-        for (int i = 0; i < n; ++i) {
-            const QPdfLink link = m_searchModel->resultAtIndex(i);
-            if (!link.isValid())
-                continue;
-            const int page = link.page();
-            const bool isCurrent = (i == m_currentResult);
-            for (const QRectF &r : link.rectangles()) {
-                highlights.push_back({page, r, isCurrent});
-            }
-        }
+    for (size_t i = 0; i < m_searchHits.size(); ++i) {
+        const bool isCurrent = static_cast<int>(i) == m_currentResult;
+        for (const QRectF &r : m_searchHits[i].rects)
+            highlights.push_back({m_searchHits[i].page, r, isCurrent});
     }
     m_overlay->setSearchHighlights(std::move(highlights));
 }
 
 void PdfDocument::applySearchResultIndex(int index) {
-    if (!m_view)
+    if (!m_view || index < 0 || index >= static_cast<int>(m_searchHits.size()))
         return;
-    m_view->setCurrentSearchResultIndex(index);
-    if (!m_searchModel || index < 0 || index >= m_searchModel->rowCount({}))
-        return;
-    const QPdfLink link = m_searchModel->resultAtIndex(index);
-    if (link.isValid())
-        m_view->pageNavigator()->jump(link);
+    const SearchHit &hit = m_searchHits[static_cast<size_t>(index)];
+    QRectF bounds;
+    for (const QRectF &r : hit.rects)
+        bounds |= r;
+    m_view->ensureVisible(hit.page, bounds);
 }
 
 void PdfDocument::findNext() {
-    if (!m_view || !m_searchModel)
+    const int count = static_cast<int>(m_searchHits.size());
+    if (!m_view || count <= 0)
         return;
-    const int count = m_searchModel->rowCount({});
-    if (count <= 0)
-        return;
+    m_seedPending = false;
     m_currentResult = (m_currentResult + 1) % count;
     applySearchResultIndex(m_currentResult);
     refreshSearchHighlights();
 }
 
 void PdfDocument::findPrevious() {
-    if (!m_view || !m_searchModel)
+    const int count = static_cast<int>(m_searchHits.size());
+    if (!m_view || count <= 0)
         return;
-    const int count = m_searchModel->rowCount({});
-    if (count <= 0)
-        return;
+    m_seedPending = false;
     m_currentResult = (m_currentResult - 1 + count) % count;
     applySearchResultIndex(m_currentResult);
     refreshSearchHighlights();
 }
 
 void PdfDocument::clearSearch() {
-    if (m_searchModel) {
-        m_searchModel->setSearchString(QString());
-    }
+    m_searchQuery.clear();
     m_currentResult = -1;
-    // Reset the async-seed guard for symmetry with the empty-query branch of
-    // search() (PdfAdapter.cpp ~797). clearSearch() bypasses search(), so
-    // without this a stale m_seedPending / m_provisionalSeedIndex from the
-    // previous query would linger until the next non-empty query overwrote
-    // them.
     m_seedPending = false;
-    m_provisionalSeedIndex = -1;
-    if (m_view) {
-        m_view->setCurrentSearchResultIndex(-1);
-    }
-    refreshSearchHighlights();
+    startSearch();
 }
 
 int PdfDocument::searchMatchCount() const {
-    if (!m_searchModel)
-        return 0;
-    return m_searchModel->rowCount({});
+    return static_cast<int>(m_searchHits.size());
 }
 
 int PdfDocument::currentSearchMatchIndex() const {
-    if (!m_searchModel)
-        return -1;
-    if (m_currentResult < 0)
-        return -1;
-    if (m_currentResult >= m_searchModel->rowCount({}))
+    if (m_currentResult < 0 || m_currentResult >= static_cast<int>(m_searchHits.size()))
         return -1;
     // 1-based for display; the convention every "X of Y" UI uses.
     return m_currentResult + 1;
@@ -2026,19 +1294,9 @@ int PdfDocument::currentSearchMatchIndex() const {
 
 std::vector<int> PdfDocument::pagesWithSearchMatches() const {
     std::vector<int> out;
-    if (!m_searchModel)
-        return out;
-    const int total = m_searchModel->rowCount({});
-    for (int i = 0; i < total; ++i) {
-        // QPdfSearchModel exposes the page index via the
-        // PageIndexRole (Qt::UserRole + 1). We dedupe inline by
-        // remembering the last page seen — search results come
-        // back ordered by page so we don't need a set.
-        const QModelIndex idx = m_searchModel->index(i, 0);
-        const int page = idx.data(static_cast<int>(QPdfSearchModel::Role::Page)).toInt();
-        if (out.empty() || out.back() != page) {
-            out.push_back(page);
-        }
+    for (const SearchHit &h : m_searchHits) {
+        if (out.empty() || out.back() != h.page)
+            out.push_back(h.page);
     }
     return out;
 }
@@ -2113,25 +1371,13 @@ bool PdfDocument::reloadViewerFromEditor() {
     }
 
     const int savedPage = currentPage();
-    const double savedZoom = m_view ? m_view->zoomFactor() : 1.0;
-
-    m_doc->close();
-    const QPdfDocument::Error error = m_doc->load(previewPath);
-    if (error != QPdfDocument::Error::None) {
+    std::shared_ptr<PdfiumDocument> doc = PdfiumDocument::open(previewPath, m_password, nullptr);
+    if (!doc)
         return false;
-    }
-
+    adoptEngineDocument(std::move(doc));
     m_previewFile = std::move(preview);
-
-    if (m_searchModel) {
-        m_searchModel->setDocument(m_doc.get());
-    }
-    if (m_view) {
-        m_view->setDocument(m_doc.get());
-        if (savedPage >= 0 && savedPage < pageCount()) {
-            m_view->pageNavigator()->jump(savedPage, QPointF{}, savedZoom);
-        }
-    }
+    if (m_view && savedPage >= 0 && savedPage < pageCount())
+        m_view->goToPage(savedPage);
     // Any reload is the result of a page-level mutation (rotate,
     // delete, move, crop, insert). The OCR cache is keyed on the raw
     // page raster — clear it wholesale rather than try to be clever
@@ -2496,20 +1742,16 @@ bool PdfDocument::recoverFrom(const QString &sidecarPath) {
     }
     const QString content = recoveryCopy->path();
 
-    m_doc->close();
-    if (m_doc->load(content) != QPdfDocument::Error::None) {
-        m_doc->load(backing); // fall back to the untouched real file
+    // Stage both engines on the recovered bytes before touching the live
+    // ones, so a bad snapshot leaves the document as it was.
+    std::shared_ptr<PdfiumDocument> recovered = PdfiumDocument::open(content, m_password, nullptr);
+    if (!recovered)
         return false;
-    }
-
-    m_editor = std::make_shared<PdfEditor>();
-    if (!m_editor->load(content) || !m_editor->isValid()) {
-        m_doc->close();
-        m_doc->load(backing);
-        m_editor = std::make_shared<PdfEditor>();
-        m_editor->load(backing);
+    auto recoveredEditor = std::make_shared<PdfEditor>();
+    if (!recoveredEditor->load(content) || !recoveredEditor->isValid())
         return false;
-    }
+    m_editor = recoveredEditor;
+    adoptEngineDocument(std::move(recovered));
     m_recoveryBackingFile = std::move(recoveryCopy);
     m_editorLoaded = true;
     m_path = backing;
@@ -2542,13 +1784,6 @@ bool PdfDocument::recoverFrom(const QString &sidecarPath) {
     // recovery.
     m_annotationsLoaded = true;
     m_backgroundLoadStarted = true;
-
-    if (m_searchModel) {
-        m_searchModel->setDocument(m_doc.get());
-    }
-    if (m_view) {
-        m_view->setDocument(m_doc.get());
-    }
 
     // The recovered edits are unsaved: mark dirty so they are visible and the
     // close/Save flow treats them as pending. The source stays byte-identical
@@ -2648,9 +1883,10 @@ bool PdfDocument::saveCommitOnUi(const SaveContext &ctx) {
                 return false;
             }
         }
-        // Tear down our QPdfDocument's open handle so we can rename
-        // over the file on Windows (Linux/macOS don't strictly need
-        // this but it matches behaviour).
+        // Close the engine's handle so we can rename over the file on
+        // Windows (Linux/macOS don't strictly need this but it matches
+        // behaviour). The view keeps its laid-out pages and paints them as
+        // paper until the reopened document below replaces this one.
         m_doc->close();
         // Same story for the qpdf editor: QPDF::processFile leaves
         // m_path open for lazy stream reads, and Windows refuses
@@ -2663,7 +1899,8 @@ bool PdfDocument::saveCommitOnUi(const SaveContext &ctx) {
         auto restoreOnFailure = [this]() {
             m_editor = std::make_shared<PdfEditor>();
             m_editor->load(m_path);
-            m_doc->load(m_path);
+            if (auto doc = PdfiumDocument::open(m_path, m_password, nullptr))
+                adoptEngineDocument(std::move(doc));
         };
         if (QFile::exists(ctx.targetPath) && !QFile::remove(ctx.targetPath)) {
             // Restore the original handle and bail; the staged temp
@@ -2686,28 +1923,17 @@ bool PdfDocument::saveCommitOnUi(const SaveContext &ctx) {
     m_hasFormFieldsCache.reset();
 
     const int savedPage = currentPage();
-    const double savedZoom = m_view ? m_view->zoomFactor() : 1.0;
-
-    m_doc->close();
-    const QPdfDocument::Error error = m_doc->load(m_path);
-    if (error != QPdfDocument::Error::None) {
+    std::shared_ptr<PdfiumDocument> saved = PdfiumDocument::open(m_path, m_password, nullptr);
+    if (!saved)
         return false;
-    }
+    adoptEngineDocument(std::move(saved));
     m_previewFile.reset();
     // A successful Save repoints m_editor/m_doc at the backing file above, so a
     // private recovery-backing copy (if this doc was restored from a sidecar)
     // is no longer referenced — release it.
     m_recoveryBackingFile.reset();
-
-    if (m_searchModel) {
-        m_searchModel->setDocument(m_doc.get());
-    }
-    if (m_view) {
-        m_view->setDocument(m_doc.get());
-        if (savedPage >= 0 && savedPage < pageCount()) {
-            m_view->pageNavigator()->jump(savedPage, QPointF{}, savedZoom);
-        }
-    }
+    if (m_view && savedPage >= 0 && savedPage < pageCount())
+        m_view->goToPage(savedPage);
     m_dirty = false;
     // Reload annotations from the saved editor without disturbing the
     // unified undo log — this churn is not user edits.
@@ -2741,9 +1967,8 @@ bool PdfDocument::reloadFromDisk() {
     ensureEditorLoaded();
 
     const int savedPage = currentPage();
-    const double savedZoom = m_view ? m_view->zoomFactor() : 1.0;
 
-    // Rebuild the qpdf editor and the QPdfDocument from the on-disk bytes,
+    // Rebuild the qpdf editor and the engine document from the on-disk bytes,
     // mirroring saveCommitOnUi's reload half. A clean-doc reload discards our
     // (empty) edit state; the banner's explicit Reload discards edits the user
     // chose to drop, so there is nothing to preserve either way.
@@ -2753,34 +1978,25 @@ bool PdfDocument::reloadFromDisk() {
     // closed).
     auto newEditor = std::make_shared<PdfEditor>();
     if (!newEditor->load(m_path)) {
-        // The current editor + QPdfDocument are untouched; the view still
+        // The current editor + engine document are untouched; the view still
         // shows the previous content.
         return false;
     }
 
-    // The editor parsed. Now reload the QPdfDocument, which must close the old
-    // handle first. If that fails, restore a live document from the current
-    // path and keep the existing editor (don't swap in the staged one) so the
-    // view isn't left blank — this mirrors the editor-load-failure restore and
-    // closes the F9 partial-failure gap.
-    m_doc->close();
-    if (m_doc->load(m_path) != QPdfDocument::Error::None) {
-        m_doc->load(m_path);
+    // The editor parsed. Now open the engine on the same bytes; if that
+    // fails, keep the existing editor and document (don't swap in the staged
+    // one) so the view isn't left blank — the F9 partial-failure gap.
+    std::shared_ptr<PdfiumDocument> fresh = PdfiumDocument::open(m_path, m_password, nullptr);
+    if (!fresh)
         return false;
-    }
+    adoptEngineDocument(std::move(fresh));
     m_editor = newEditor;
     m_editorLoaded = true;
     m_hasFormFieldsCache.reset();
     m_previewFile.reset();
     m_valid = true;
-
-    if (m_searchModel)
-        m_searchModel->setDocument(m_doc.get());
-    if (m_view) {
-        m_view->setDocument(m_doc.get());
-        if (savedPage >= 0 && savedPage < pageCount())
-            m_view->pageNavigator()->jump(savedPage, QPointF{}, savedZoom);
-    }
+    if (m_view && savedPage >= 0 && savedPage < pageCount())
+        m_view->goToPage(savedPage);
 
     // Drop every edit stack — a reload replaces the document wholesale.
     m_pdfUndoStack.clear();

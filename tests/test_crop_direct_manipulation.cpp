@@ -6,7 +6,7 @@
 // the ones the adapter wires to ImageDocument::mapDocToView / mapViewToDoc,
 // so the assertions exercise the actual origin / scale / dpr maths and the
 // actual live transform after a zoom change. The PDF path needs a live
-// QPdfView with scrollbars (not cleanly drivable offscreen); the Image
+// PageView with scrollbars (not cleanly drivable offscreen); the Image
 // adapter shares the SAME overlay capture + crop code (handleCropPress /
 // handleCropMove / handleCropRelease), so it is the honest surface to pin
 // the geometry on.

@@ -6,7 +6,7 @@
 // ImageAdapter wires to ImageDocument::mapDocToView / mapViewToDoc, so
 // the assertions exercise the actual capture path, the actual origin /
 // scale / dpr maths, and the actual live transform after a zoom change.
-// (The full PDF path needs a live QPdfView with scrollbars, which is not
+// (The full PDF path needs a live PageView with scrollbars, which is not
 // cleanly drivable offscreen; the Image adapter IS drivable and shares
 // the same overlay capture code — mousePressEvent / mouseMoveEvent — so
 // it is the honest surface to pin this on. A prior version of this file

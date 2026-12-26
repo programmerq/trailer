@@ -83,7 +83,7 @@ class ImageDocument : public IDocument {
     void print(QWidget *dialogParent) override;
 
     // Search over the image's OCR results (Item A). Unlike PdfDocument —
-    // which searches native PDF text via QPdfSearchModel — an image has no
+    // which searches native PDF text through PDFium — an image has no
     // native text, so search runs a case-insensitive substring scan over
     // the SelectableTextStore blocks that OCR produced for page 0. Match
     // rectangles come straight from block geometry and are pushed into the

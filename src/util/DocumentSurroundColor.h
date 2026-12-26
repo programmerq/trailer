@@ -8,7 +8,7 @@ namespace trailer {
 // The colour behind a page/image that doesn't fill the document view — the
 // "canvas" or "letterbox". ONE shared rule, so no two call sites can
 // independently drift apart per theme (the bug this fixes: PdfDocument's
-// QPdfView and TwoPageView each separately read QPalette::Dark for this,
+// page views each separately read QPalette::Dark for this,
 // while ImageDocument's QScrollArea reads QPalette::Base).
 //
 // Prefers QPalette::Dark: a canvas that reads visibly RECESSED behind a

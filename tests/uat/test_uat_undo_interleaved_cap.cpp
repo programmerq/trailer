@@ -33,8 +33,8 @@
 #include <QMenuBar>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfDocument>
-#include <QPdfView>
+#include "pdf/PdfiumDocument.h"
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QRect>
 #include <QSizeF>
@@ -145,12 +145,11 @@ void TestUatUndoInterleavedCap::uat_und_150_overCapInterleavedUndoRedo() {
     QVERIFY2(findMenuAction(mw->menuBar(), QStringLiteral("&Edit"), QStringLiteral("&Redo")),
              "Edit > Redo action not found");
 
-    // Rotation observable: QPdfDocument::pagePointSize follows the
+    // Rotation observable: PdfiumDocument::pageSize follows the
     // page's effective orientation through the reload path.
-    auto *view = mw->findChild<QPdfView *>();
-    QVERIFY2(view && view->document(), "MainWindow should host a QPdfView with a document");
-    QPdfDocument *qpdf = view->document();
-    const QSizeF portrait = qpdf->pagePointSize(0);
+    auto *view = mw->findChild<PageView *>();
+    QVERIFY2(view && view->document(), "MainWindow should host a PageView with a document");
+    const QSizeF portrait = view->document()->pageSize(0);
     QVERIFY(portrait.height() > portrait.width());
 
     // 70 annotation edits — 65 past the injected 5-frame cap, so the
@@ -166,7 +165,7 @@ void TestUatUndoInterleavedCap::uat_und_150_overCapInterleavedUndoRedo() {
     QCOMPARE(store->count(), 70);
     doc->rotatePage(0, 90);
     QApplication::processEvents();
-    const QSizeF landscape = qpdf->pagePointSize(0);
+    const QSizeF landscape = view->document()->pageSize(0);
     QVERIFY2(landscape.width() > landscape.height(), "rotate must land the page landscape");
 
     saveEvidence(mw, QStringLiteral("uat-undo-cap-evidence-mid.png"));
@@ -185,7 +184,7 @@ void TestUatUndoInterleavedCap::uat_und_150_overCapInterleavedUndoRedo() {
     QApplication::processEvents();
     QCOMPARE(undos, 6);
     QCOMPARE(store->count(), 65);
-    const QSizeF afterUndo = qpdf->pagePointSize(0);
+    const QSizeF afterUndo = view->document()->pageSize(0);
     QVERIFY2(afterUndo.height() > afterUndo.width(), "page must be back to portrait");
     QVERIFY(!doc->canUndo());
     QVERIFY2(!doc->undo(), "undo() must refuse (return false) once canUndo() is false");
@@ -201,7 +200,7 @@ void TestUatUndoInterleavedCap::uat_und_150_overCapInterleavedUndoRedo() {
     QApplication::processEvents();
     QCOMPARE(redos, 6);
     QCOMPARE(store->count(), 70);
-    const QSizeF afterRedo = qpdf->pagePointSize(0);
+    const QSizeF afterRedo = view->document()->pageSize(0);
     QVERIFY2(afterRedo.width() > afterRedo.height(), "redo-all must restore the rotation");
     QVERIFY(!doc->canRedo());
 

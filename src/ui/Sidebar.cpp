@@ -348,7 +348,7 @@ Sidebar::Sidebar(QWidget *parent) : QDockWidget(tr("Sidebar"), parent) {
     // Outline / TOC tree view. Hidden until the active document
     // exposes an outline (PDF /Outlines tree) AND the picker mode
     // is set to TableOfContents. The model is supplied by the
-    // document; sidebar stays ignorant of QPdfBookmarkModel.
+    // document; sidebar stays ignorant of how it is built.
     m_outline = new QTreeView(m_stack);
     m_outline->setHeaderHidden(true);
     m_outline->setUniformRowHeights(true);

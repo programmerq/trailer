@@ -20,7 +20,7 @@
 #include <QLabel>
 #include <QPageSize>
 #include <QPainter>
-#include <QPdfView>
+#include "ui/PageView.h"
 #include <QPdfWriter>
 #include <QSemaphore>
 #include <QTemporaryDir>
@@ -146,8 +146,8 @@ void TestUatOffthreadOpen::uat_vwr_100_placeholderThenPage() {
     QApplication::processEvents();
 
     // BEFORE: the open has not settled, so the view is the honest "Loading…"
-    // placeholder — no QPdfView yet, and a visible "Loading…" label.
-    QVERIFY2(view->findChild<QPdfView *>() == nullptr,
+    // placeholder — no PageView yet, and a visible "Loading…" label.
+    QVERIFY2(view->findChild<PageView *>() == nullptr,
              "the real page view must not exist while the open is in flight");
     auto *placeholder = view->findChild<QLabel *>(QStringLiteral("pdfLoadingPlaceholder"));
     QVERIFY2(placeholder != nullptr, "a 'Loading…' placeholder must be shown during open");
@@ -158,7 +158,7 @@ void TestUatOffthreadOpen::uat_vwr_100_placeholderThenPage() {
     // document on this (GUI) thread, and buildRealView swaps the placeholder for
     // the real page view.
     gate->release();
-    QTRY_VERIFY(view->findChild<QPdfView *>() != nullptr);
+    QTRY_VERIFY(view->findChild<PageView *>() != nullptr);
     QVERIFY2(view->findChild<QLabel *>(QStringLiteral("pdfLoadingPlaceholder")) == nullptr,
              "the placeholder must be gone once the page view is shown");
     QVERIFY(doc.isValid());
