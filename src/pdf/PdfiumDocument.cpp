@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <mutex>
 
 namespace trailer {
@@ -21,10 +22,16 @@ namespace {
 std::atomic<qint64> s_engineCalls{0};
 std::atomic<qint64> s_guiEngineCalls{0};
 
-// The one lock around PDFium. `s_wanted` counts threads waiting for it, so a
-// yieldable render can give the engine up as soon as anyone else asks.
+// The one lock around PDFium. `s_wanted` counts foreground threads waiting
+// for it (the GUI thread, the page renderer), so a yieldable render can give
+// the engine up as soon as one of them asks. Background work (search) is not
+// counted, so a render never yields to it, and it waits for `s_wanted` to
+// drain before taking the lock, so it never cuts in front of a visible page:
+// a foreground caller waits for at most the one page a search is on.
 std::mutex s_engineMutex;
 std::atomic<int> s_wanted{0};
+std::mutex s_idleMutex;
+std::condition_variable s_idle; // s_wanted reached 0
 
 void initLibraryOnce() {
     static std::once_flag once;
@@ -45,11 +52,27 @@ bool onGuiThread() {
 
 class EngineLock {
   public:
-    EngineLock() {
+    explicit EngineLock(PdfiumDocument::Priority priority = PdfiumDocument::Priority::Normal) {
         initLibraryOnce();
-        s_wanted.fetch_add(1, std::memory_order_acq_rel);
-        m_lock = std::unique_lock<std::mutex>(s_engineMutex);
-        s_wanted.fetch_sub(1, std::memory_order_acq_rel);
+        if (priority == PdfiumDocument::Priority::Background) {
+            for (;;) {
+                {
+                    std::unique_lock<std::mutex> idle(s_idleMutex);
+                    s_idle.wait(idle, [] { return s_wanted.load(std::memory_order_acquire) == 0; });
+                }
+                m_lock = std::unique_lock<std::mutex>(s_engineMutex);
+                if (s_wanted.load(std::memory_order_acquire) == 0)
+                    break;
+                m_lock.unlock(); // someone in front arrived meanwhile
+            }
+        } else {
+            s_wanted.fetch_add(1, std::memory_order_acq_rel);
+            m_lock = std::unique_lock<std::mutex>(s_engineMutex);
+            if (s_wanted.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                std::lock_guard<std::mutex> idle(s_idleMutex);
+                s_idle.notify_all();
+            }
+        }
         s_engineCalls.fetch_add(1, std::memory_order_relaxed);
         if (onGuiThread())
             s_guiEngineCalls.fetch_add(1, std::memory_order_relaxed);
@@ -92,14 +115,57 @@ QString textRange(FPDF_TEXTPAGE tp, int start, int count) {
     return fromUtf16(buf.data(), std::max(0, written - 1));
 }
 
-std::vector<QRectF> rangeRects(FPDF_TEXTPAGE tp, int start, int count, double pageHeight) {
+// Page space (PDF user space: /CropBox origin, y up, before /Rotate) to the
+// view's top-left point space of the page as displayed (after /Rotate, sized
+// as pageSize()), and back. PDFium's own display matrix does the work, so
+// rotation and a non-zero CropBox origin come out as the render draws them.
+struct PageXform {
+    double ox = 0, oy = 0; // view point of page (0,0)
+    double xx = 1, xy = 0; // view delta per page-x unit
+    double yx = 0, yy = -1; // view delta per page-y unit
+    explicit PageXform(FPDF_PAGE page) {
+        // FPDF_PageToDevice rounds to whole device pixels, so map onto a
+        // device kScale times the point size and divide back out.
+        constexpr double kScale = 1024.0;
+        constexpr double kStep = 1000.0;
+        const double w = FPDF_GetPageWidthF(page);
+        const double h = FPDF_GetPageHeightF(page);
+        const int dw = static_cast<int>(std::lround(w * kScale));
+        const int dh = static_cast<int>(std::lround(h * kScale));
+        auto map = [&](double px, double py, double *vx, double *vy) {
+            int dx = 0, dy = 0;
+            FPDF_PageToDevice(page, 0, 0, dw, dh, 0, px, py, &dx, &dy);
+            *vx = dx / kScale;
+            *vy = dy / kScale;
+        };
+        double ax = 0, ay = 0, bx = 0, by = 0;
+        map(0, 0, &ox, &oy);
+        map(kStep, 0, &ax, &ay);
+        map(0, kStep, &bx, &by);
+        xx = (ax - ox) / kStep;
+        xy = (ay - oy) / kStep;
+        yx = (bx - ox) / kStep;
+        yy = (by - oy) / kStep;
+    }
+    QPointF toView(double px, double py) const {
+        return {ox + px * xx + py * yx, oy + px * xy + py * yy};
+    }
+    void toPage(QPointF v, double *px, double *py) const {
+        const double det = xx * yy - yx * xy;
+        const double dx = v.x() - ox, dy = v.y() - oy;
+        *px = (dx * yy - dy * yx) / det;
+        *py = (dy * xx - dx * xy) / det;
+    }
+};
+
+std::vector<QRectF> rangeRects(FPDF_TEXTPAGE tp, int start, int count, const PageXform &xf) {
     std::vector<QRectF> out;
     const int n = FPDFText_CountRects(tp, start, count);
     out.reserve(static_cast<size_t>(std::max(0, n)));
     for (int i = 0; i < n; ++i) {
         double l = 0, t = 0, r = 0, b = 0;
         if (FPDFText_GetRect(tp, i, &l, &t, &r, &b))
-            out.push_back(QRectF(QPointF(l, pageHeight - t), QPointF(r, pageHeight - b)).normalized());
+            out.push_back(QRectF(xf.toView(l, t), xf.toView(r, b)).normalized());
     }
     return out;
 }
@@ -278,16 +344,21 @@ PdfiumDocument::TextSpan PdfiumDocument::selection(int page, QPointF start, QPoi
         return out;
     const double w = FPDF_GetPageWidthF(ph.page);
     const double h = FPDF_GetPageHeightF(ph.page);
+    const PageXform xf(ph.page);
+    double sx = 0, sy = 0, ex = 0, ey = 0;
+    xf.toPage(start, &sx, &sy);
+    xf.toPage(end, &ex, &ey);
     // Tolerance of a whole page: the nearest character wins, as in QtPdf.
-    int a = FPDFText_GetCharIndexAtPos(tp, start.x(), h - start.y(), w, h);
-    int b = FPDFText_GetCharIndexAtPos(tp, end.x(), h - end.y(), w, h);
+    const double tol = std::max(w, h);
+    int a = FPDFText_GetCharIndexAtPos(tp, sx, sy, tol, tol);
+    int b = FPDFText_GetCharIndexAtPos(tp, ex, ey, tol, tol);
     if (a < 0 || b < 0 || a == b)
         return out;
     if (a > b)
         std::swap(a, b);
     const int count = b - a + 1;
     out.text = textRange(tp, a, count);
-    out.rects = rangeRects(tp, a, count, h);
+    out.rects = rangeRects(tp, a, count, xf);
     for (const QRectF &r : out.rects)
         out.bounds |= r;
     out.valid = true;
@@ -305,9 +376,9 @@ PdfiumDocument::TextSpan PdfiumDocument::textAt(int page, int start, int count) 
     FPDF_TEXTPAGE tp = ph.textPage();
     if (!tp || start >= FPDFText_CountChars(tp))
         return out;
-    const double h = FPDF_GetPageHeightF(ph.page);
+    const PageXform xf(ph.page);
     out.text = textRange(tp, start, count);
-    out.rects = rangeRects(tp, start, count, h);
+    out.rects = rangeRects(tp, start, count, xf);
     for (const QRectF &r : out.rects)
         out.bounds |= r;
     out.valid = true;
@@ -338,7 +409,7 @@ std::vector<PdfiumDocument::TextLine> PdfiumDocument::textLines(int page) const 
     FPDF_TEXTPAGE tp = ph.textPage();
     if (!tp)
         return out;
-    const double h = FPDF_GetPageHeightF(ph.page);
+    const PageXform xf(ph.page);
     const int n = FPDFText_CountChars(tp);
     const QString t = textRange(tp, 0, n);
     const int len = static_cast<int>(t.size());
@@ -355,7 +426,7 @@ std::vector<PdfiumDocument::TextLine> PdfiumDocument::textLines(int page) const 
         if (lineText.trimmed().isEmpty())
             continue;
         QRectF u;
-        for (const QRectF &r : rangeRects(tp, s, i - s, h))
+        for (const QRectF &r : rangeRects(tp, s, i - s, xf))
             u |= r;
         if (!u.isEmpty())
             out.push_back({lineText, u});
@@ -363,18 +434,19 @@ std::vector<PdfiumDocument::TextLine> PdfiumDocument::textLines(int page) const 
     return out;
 }
 
-std::vector<std::vector<QRectF>> PdfiumDocument::search(int page, const QString &query) const {
+std::vector<std::vector<QRectF>> PdfiumDocument::search(int page, const QString &query,
+                                                        Priority priority) const {
     std::vector<std::vector<QRectF>> out;
     if (query.isEmpty() || page < 0 || page >= pageCount())
         return out;
-    EngineLock lock;
+    EngineLock lock(priority);
     if (!m_doc)
         return out;
     PageHandle ph(static_cast<FPDF_DOCUMENT>(m_doc), page);
     FPDF_TEXTPAGE tp = ph.textPage();
     if (!tp)
         return out;
-    const double h = FPDF_GetPageHeightF(ph.page);
+    const PageXform xf(ph.page);
     std::u16string q(reinterpret_cast<const char16_t *>(query.utf16()),
                      static_cast<size_t>(query.size()));
     q.push_back(u'\0');
@@ -385,7 +457,7 @@ std::vector<std::vector<QRectF>> PdfiumDocument::search(int page, const QString 
     while (FPDFText_FindNext(sh)) {
         const int idx = FPDFText_GetSchResultIndex(sh);
         const int cnt = FPDFText_GetSchCount(sh);
-        std::vector<QRectF> rects = rangeRects(tp, idx, cnt, h);
+        std::vector<QRectF> rects = rangeRects(tp, idx, cnt, xf);
         if (!rects.empty())
             out.push_back(std::move(rects));
     }

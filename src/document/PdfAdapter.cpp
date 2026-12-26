@@ -1155,7 +1155,8 @@ void PdfDocument::startSearch() {
             batch.clear();
         };
         for (int p = 0; p < n && !cancel->load(); ++p) {
-            for (auto &rects : doc->search(p, query))
+            // Background: the pages on screen and the GUI thread go first.
+            for (auto &rects : doc->search(p, query, PdfiumDocument::Priority::Background))
                 batch.push_back({p, std::move(rects)});
             if ((p + 1) % kSearchBatchPages == 0)
                 post();

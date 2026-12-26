@@ -104,6 +104,46 @@ QString writeInvisibleRenderModePdf(const QString &path, const QString &text) {
     return path;
 }
 
+// A one-page PDF with visible Helvetica `text` drawn at page-space (x, y),
+// with `pageExtra` added to the page dictionary (a /Rotate, a /CropBox).
+QString writeTextPdf(const QString &path, const QByteArray &text, int x, int y,
+                     const QByteArray &pageExtra) {
+    const QByteArray content = "BT /F1 36 Tf " + QByteArray::number(x) + " " +
+                               QByteArray::number(y) + " Td (" + text + ") Tj ET";
+    QList<QByteArray> objects;
+    objects << "<< /Type /Catalog /Pages 2 0 R >>";
+    objects << "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
+    objects << "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] " + pageExtra +
+                   " /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>";
+    objects << "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    objects << "<< /Length " + QByteArray::number(content.size()) + " >>\nstream\n" + content +
+                   "\nendstream";
+    QByteArray out = "%PDF-1.4\n";
+    QList<int> offsets;
+    for (int i = 0; i < objects.size(); ++i) {
+        offsets << static_cast<int>(out.size());
+        out += QByteArray::number(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const int xrefOffset = static_cast<int>(out.size());
+    const int n = static_cast<int>(objects.size()) + 1;
+    out += "xref\n0 " + QByteArray::number(n) + "\n0000000000 65535 f \n";
+    for (int off : offsets)
+        out += QByteArray::number(off).rightJustified(10, '0') + " 00000 n \n";
+    out += "trailer\n<< /Size " + QByteArray::number(n) + " /Root 1 0 R >>\n";
+    out += "startxref\n" + QByteArray::number(xrefOffset) + "\n%%EOF";
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return {};
+    f.write(out);
+    return path;
+}
+
+// Share of `ink` covered by `r`.
+double coverageOf(const QRectF &r, const QRect &ink) {
+    const QRectF i = r.intersected(QRectF(ink));
+    return (i.width() * i.height()) / (double(ink.width()) * ink.height());
+}
+
 } // namespace
 
 class TestAdapters : public QObject {
@@ -130,6 +170,8 @@ class TestAdapters : public QObject {
     void pdfDocumentNativeTextDragSelectsRealString();
     void pdfDocumentNativeTextAlignsWithRenderedGlyphs();
     void pdfDocumentNativeTextMultiLineOrdering();
+    void pdfTextGeometryLandsOnInkWhenRotatedOrCropped_data();
+    void pdfTextGeometryLandsOnInkWhenRotatedOrCropped();
     void pdfDocumentInvisibleRenderModeTextIsIngestedAndSelectable();
     void printSupportReflectsValidity();
     void pdfDocumentRotationMarksDirtyAndSaveClears();
@@ -803,6 +845,60 @@ void TestAdapters::pdfDocumentNativeTextAlignsWithRenderedGlyphs() {
     QVERIFY2(selected.contains(QStringLiteral("Alignment")),
              qPrintable(QStringLiteral("view-space drag over glyphs missed the block, got: ") +
                         selected));
+}
+
+// Text rectangles (text layer, search hits, selection) must sit on the ink
+// PDFium renders, whatever the page's /Rotate and /CropBox origin. Geometry
+// is in displayed-page points; the render is 2 px per point.
+void TestAdapters::pdfTextGeometryLandsOnInkWhenRotatedOrCropped_data() {
+    QTest::addColumn<QByteArray>("pageExtra");
+    QTest::newRow("rotate-0") << QByteArray();
+    QTest::newRow("rotate-90") << QByteArray("/Rotate 90");
+    QTest::newRow("rotate-180") << QByteArray("/Rotate 180");
+    QTest::newRow("rotate-270") << QByteArray("/Rotate 270");
+    QTest::newRow("cropped") << QByteArray("/CropBox [100 400 500 792]");
+    QTest::newRow("cropped-rotate-90") << QByteArray("/CropBox [100 400 500 792] /Rotate 90");
+}
+
+void TestAdapters::pdfTextGeometryLandsOnInkWhenRotatedOrCropped() {
+    QFETCH(QByteArray, pageExtra);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = writeTextPdf(dir.filePath("t.pdf"), "InkProbe", 150, 600, pageExtra);
+    QVERIFY(!path.isEmpty());
+    PdfiumDocument::OpenError err = PdfiumDocument::OpenError::None;
+    auto doc = PdfiumDocument::open(path, {}, &err);
+    QVERIFY(doc);
+    const QSizeF pts = doc->pageSize(0);
+    const QImage img = doc->render(0, (pts * 2).toSize());
+    QVERIFY(!img.isNull());
+    const QRect ink = darkPixelBBox(img);
+    QVERIFY2(!ink.isEmpty(), "the page must show the text");
+    auto px = [](const QRectF &r) { return QRectF(r.topLeft() * 2, r.bottomRight() * 2); };
+    auto describe = [](const QRectF &r) {
+        return QStringLiteral("%1,%2 %3x%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());
+    };
+
+    const auto lines = doc->textLines(0);
+    QCOMPARE(lines.size(), size_t(1));
+    QVERIFY2(coverageOf(px(lines[0].rect), ink) > 0.9,
+             qPrintable("text line " + describe(px(lines[0].rect)) + " vs ink " +
+                        describe(QRectF(ink))));
+
+    const auto hits = doc->search(0, QStringLiteral("probe"));
+    QCOMPARE(hits.size(), size_t(1));
+    QRectF hit;
+    for (const QRectF &r : hits[0])
+        hit |= px(r);
+    QVERIFY2(hit.intersects(QRectF(ink)) && QRectF(ink).contains(hit.center()),
+             qPrintable("search hit " + describe(hit) + " vs ink " + describe(QRectF(ink))));
+
+    // A drag across the ink's diagonal, in displayed-page points.
+    const QPointF a = QPointF(ink.topLeft()) / 2 + QPointF(0.5, 0.5);
+    const QPointF b = QPointF(ink.bottomRight()) / 2 - QPointF(0.5, 0.5);
+    const auto sel = doc->selection(0, a, b);
+    QVERIFY(sel.valid);
+    QCOMPARE(sel.text, QStringLiteral("InkProbe"));
 }
 
 // R1 multi-line (reviewer #6): a two-line page produces per-line blocks in

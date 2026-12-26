@@ -911,7 +911,11 @@ void PageView::onRendered(quint64 generation, int page, QSize fullSize, QRect cl
     m_cache.insert(page, {std::move(image), fullSize, clip});
     if (!pr.isNull())
         viewport()->update(pr.toAlignedRect().adjusted(-1, -1, 1, 1));
-    if (fullSize != want)
+    // A scroll while this was rendering found it in flight and asked for
+    // nothing, so look again whenever the result is for another size or is
+    // only a clip, which the view may have moved past meanwhile.
+    // requestRenders() asks only for what the cache doesn't already cover.
+    if (fullSize != want || clip != QRect(QPoint(0, 0), fullSize))
         requestRenders();
 }
 

@@ -8,11 +8,14 @@
 // lock (PdfiumLock in the .cpp). A render running on a worker yields that lock
 // as soon as another thread asks for it: the render is abandoned and the
 // caller retries it (see render()'s `interrupted`). That keeps a selection
-// drag or a sidebar thumbnail from waiting behind a slow page.
+// drag or a sidebar thumbnail from waiting behind a slow page. Background
+// calls (Priority::Background: search) go behind every other caller.
 //
-// Page geometry is in PDF points with a top-left origin (y grows down), the
-// same convention QtPdf used: y = pageHeight - pdfY, x unchanged. Page sizes
-// honour /Rotate (FPDF_GetPageSizeByIndexF).
+// Page geometry is in points of the page as displayed: top-left origin, y
+// growing down, after /Rotate and relative to the /CropBox, which is how
+// QtPdf reported it too. Page sizes honour /Rotate (FPDF_GetPageSizeByIndexF);
+// text rectangles and hit points go through PDFium's display matrix
+// (FPDF_PageToDevice), so they land on the rendered ink at any rotation.
 
 #include <QImage>
 #include <QPointF>
@@ -84,9 +87,14 @@ class PdfiumDocument {
     // One entry per CR/LF-separated line of pageText(), with its bounds.
     std::vector<TextLine> textLines(int page) const;
 
+    // Who waits for whom on the engine lock: Background calls take it only
+    // when no Normal caller wants it, and renders don't yield to them.
+    enum class Priority { Normal, Background };
+
     // Case-insensitive matches of `query` on `page`: one rectangle list per
-    // match, in reading order.
-    std::vector<std::vector<QRectF>> search(int page, const QString &query) const;
+    // match, in reading order. A whole-document search passes Background.
+    std::vector<std::vector<QRectF>> search(int page, const QString &query,
+                                            Priority priority = Priority::Normal) const;
 
     struct OutlineNode {
         QString title;
